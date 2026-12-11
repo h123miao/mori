@@ -1,0 +1,6 @@
+# 复制本文件为 local.properties，只保留一行 sdk.dir，按本机路径填写。
+# Windows 示例（注意反斜杠转义）：
+sdk.dir=C\:\\Users\\YOUR_NAME\\AppData\\Local\\Android\\Sdk
+# macOS / Linux 示例：
+# sdk.dir=/home/YOUR_NAME/Android/Sdk
+# 也可不建 local.properties，改用环境变量 ANDROID_HOME / ANDROID_SDK_ROOT。

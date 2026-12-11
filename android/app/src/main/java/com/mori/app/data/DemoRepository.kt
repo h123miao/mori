@@ -1,0 +1,491 @@
+package com.mori.app.data
+
+import androidx.compose.runtime.mutableStateListOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 免后端 Demo 实现：本地保存会话、任务状态与日记草稿。
+ *
+ * - P0 隔离：消息按 conversationKey = accountId|mode 分桶，读写只碰当前桶。
+ * - 第二轮：传入 store 时把「会话消息 + 任务状态 + 旁观状态」写入磁盘，
+ *   强制结束 App 后重开可完整恢复；不传 store 时退化为纯内存（单元测试用）。
+ */
+class DemoRepository(private val store: DemoPersistence? = null) : MoriRepository {
+    override val usesDemoData = true
+
+    private var account = Account(
+        SessionStore.DEMO_USER_ID, "MORI 用户",
+        onboardingComplete = store?.onboarded ?: false, token = "demo-token"
+    )
+    private var onboardingSkipped = store?.skipped ?: false
+    private var draftText = store?.firstChapter ?: ""
+
+    private val seedTasks = listOf(
+        Task("t-walk-01", "physical", "short", "晚饭后散步 20 分钟", "2026-12-10", source = "demo"),
+        Task("t-exam-01", "psychological", "short", "复习高数第三章 · 考试倒计时", "2026-12-11",
+            reminderFrequency = "exam_countdown", source = "demo"),
+        Task("t-study-01", "psychological", "short", "完成高数作业", "2026-12-10", source = "demo"),
+        Task("t-walk-long", "physical", "long", "每周散步 3 次", "2026-12-31", source = "demo"),
+        Task("t-exam-long", "psychological", "long", "准备高数期末 · 目标 100 分", "2026-12-31", source = "demo")
+    )
+
+    private val _tasks = mutableStateListOf<Task>().also { list ->
+        list.addAll(restoreTasks() ?: seedTasks)
+    }
+
+    // P0: 按会话键分桶。key = "accountId|mode"，物理/心理/群聊/旁观各自独立。
+    private val conversations = ConcurrentHashMap<String, MutableList<Message>>().also { map ->
+        restoreConversations()?.forEach { (k, v) -> map[k] = v.toMutableList() }
+    }
+    private val watchPaused = ConcurrentHashMap<String, Boolean>()
+    private val watchTopic = ConcurrentHashMap<String, String>()
+
+    private val _diaries = mutableStateListOf(
+        DiaryEntry("d-ai-1", "psychological", "ai", null, "第一章 · 认识自己",
+            "这是小栖基于你的问卷生成的草稿，属于角色虚构内容。", "2026-12-10",
+            status = "draft", readonly = true, source = "demo"),
+        DiaryEntry("d-role-phys", "physical", "role_fiction", "physical", "阿衡的观察日记",
+            "阿衡今天发现你走了 24 分钟，它为此很高兴。（角色虚构）", "2026-12-10", readonly = true, source = "demo"),
+        DiaryEntry("d-user-1", "psychological", "user", null, "小组合作 · 认识新同学",
+            "下午的小组讨论很顺，认识了同组的同学。", "2026-12-10", archiveTag = "people", source = "self_report")
+    )
+
+    private val _memories = mutableStateListOf(
+        MemoryItem("mem-1", "在读书会认识了一位新朋友", "chat_summary", "2026-12-04", accountKey = account.userId),
+        MemoryItem("mem-2", "最近在准备高数考试", "self_report", "2026-12-06", accountKey = account.userId),
+        MemoryItem("mem-3", "看到一篇关于正念的科普", "public", "2026-12-08", accountKey = account.userId)
+    )
+
+    private var _topics = mutableStateListOf(
+        Topic("topic-1", "把注意力放回当下", "一份关于正念的入门介绍", "public", "心理健康科普", null, "2026-12-09"),
+        Topic("topic-2", "校园里的秋天", "从落叶看季节节律", "public", "校园生活", null, "2026-12-08"),
+        Topic("topic-3", "短篇科幻推荐", "适合睡前十分钟的故事", "public", "阅读清单", null, "2026-12-07")
+    )
+
+    private val _companions = mutableStateListOf(
+        Companion("physical", "阿衡", 21, listOf("运动", "饮食", "睡眠")),
+        Companion("psychological", "小栖", 20, listOf("倾听", "阅读", "学习"))
+    )
+    private var _wearable = WearableState(
+        apiAvailable = false,
+        permissionGranted = store?.wearablePermissionValue == "granted",
+        permissionState = store?.wearablePermissionValue ?: "not_requested",
+        source = if (store?.wearablePermissionValue == "granted") "band" else "demo",
+        sourceName = if (store?.wearablePermissionValue == "granted") "示例手环（虚拟数据）" else "示例数据（虚拟步数）",
+        lastSyncAt = if (store?.wearablePermissionValue == "granted") Clock.today() else null,
+        steps = if (store?.wearablePermissionValue == "granted") "24 分钟步行（示例）" else "暂无记录"
+    )
+
+    private fun key(accountId: String, mode: String) = "$accountId|$mode"
+
+    // ---------------- 持久化 ----------------
+
+    private fun restoreTasks(): List<Task>? {
+        val raw = store?.tasksJson ?: return null
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Task(
+                    o.optString("id"), o.optString("scope"), o.optString("horizon"),
+                    o.optString("title"), o.optString("dueDate"), o.optString("status", "pending"),
+                    o.optString("confirmedOn").takeIf { it.isNotBlank() },
+                    o.optString("parentId").takeIf { it.isNotBlank() },
+                    o.optString("eventId").takeIf { it.isNotBlank() },
+                    o.optString("reminderFrequency", "once"), o.optString("source", "demo")
+                )
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun restoreConversations(): Map<String, List<Message>>? {
+        val raw = store?.conversationsJson ?: return null
+        return try {
+            val root = JSONObject(raw)
+            val result = mutableMapOf<String, List<Message>>()
+            root.keys().forEach { k ->
+                val arr = root.optJSONArray(k) ?: JSONArray()
+                result[k] = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    Message(
+                        o.optString("id"), o.optString("speaker"), o.optString("text"),
+                        o.optString("createdAt"), o.optString("mood", "neutral"),
+                        o.optString("topicId").takeIf { it.isNotBlank() }, k, o.optBoolean("deleted")
+                    )
+                }
+            }
+            result
+        } catch (_: Exception) { null }
+    }
+
+    private fun persistTasks() {
+        val s = store ?: return
+        val arr = JSONArray()
+        _tasks.forEach { t ->
+            arr.put(JSONObject()
+                .put("id", t.id).put("scope", t.scope).put("horizon", t.horizon)
+                .put("title", t.title).put("dueDate", t.dueDate).put("status", t.status)
+                .put("confirmedOn", t.confirmedOn ?: "").put("parentId", t.parentId ?: "")
+                .put("eventId", t.eventId ?: "").put("reminderFrequency", t.reminderFrequency)
+                .put("source", t.source))
+        }
+        s.tasksJson = arr.toString()
+    }
+
+    private fun persistConversations() {
+        val s = store ?: return
+        val root = JSONObject()
+        conversations.forEach { (k, list) ->
+            val arr = JSONArray()
+            // 只保留最近 200 条，避免 prefs 无限膨胀
+            list.takeLast(200).forEach { m ->
+                arr.put(JSONObject()
+                    .put("id", m.id).put("speaker", m.speaker).put("text", m.text)
+                    .put("createdAt", m.createdAt).put("mood", m.mood)
+                    .put("topicId", m.topicId ?: "").put("deleted", m.deleted))
+            }
+            root.put(k, arr)
+        }
+        s.conversationsJson = root.toString()
+    }
+
+    // ---------------- 账号与问卷 ----------------
+
+    override suspend fun getAccount(): ServiceResult.Ok<Account> = ServiceResult.Ok(account)
+
+    override suspend fun createSession(displayName: String, timezone: String): ServiceResult.Ok<Account> {
+        account = account.copy(displayName = displayName, timezone = timezone, token = "demo-token")
+        return ServiceResult.Ok(account)
+    }
+
+    override suspend fun completeOnboarding(displayName: String, skipped: Boolean, draft: String): ServiceResult.Ok<Account> {
+        onboardingSkipped = skipped
+        draftText = draft
+        account = account.copy(displayName = displayName, onboardingComplete = true)
+        store?.apply {
+            onboarded = true
+            this.skipped = skipped
+            firstChapter = draft
+        }
+        return ServiceResult.Ok(account)
+    }
+
+    // ---------------- 会话（P0 隔离） ----------------
+
+    override suspend fun getChat(accountId: String, mode: String): ServiceResult.Ok<List<Message>> {
+        val k = key(accountId, mode)
+        val bucket = conversations.getOrPut(k) { mutableListOf() }
+        return ServiceResult.Ok(bucket.filter { !it.deleted }.toList())
+    }
+
+    override suspend fun sendTurn(accountId: String, mode: String, text: String?, topic: String?,
+                                  image: ChatImage?, shareSummary: Boolean, shareWearable: Boolean): ServiceResult.Ok<List<Message>> {
+        val k = key(accountId, mode)
+        // 只取当前会话桶，绝不读取全局池
+        val bucket = conversations.getOrPut(k) { mutableListOf() }
+        val userText = text ?: when (topic) {
+            "wellbeing" -> "换到身心健康话题"
+            "news" -> "换到今日新闻话题"
+            "fiction" -> "换到小说话题"
+            else -> "你好"
+        }
+        val seq = bucket.size + 1
+        val now = Clock.nowTime()
+        if (mode != "watch") bucket.add(Message("m-$k-$seq", "user", userText, now, conversationKey = k))
+        when (mode) {
+            "physical" -> bucket.add(Message("m-$k-$seq-r", "physical",
+                "记下来啦。你今天走了 24 分钟，晚饭后要不要散步 20 分钟？", now, "happy", conversationKey = k))
+            "psychological" -> bucket.add(Message("m-$k-$seq-r", "psychological",
+                "听起来下午有点紧张，晚上放松了一些。想聊聊吗？", now, conversationKey = k))
+            "group" -> {
+                bucket.add(Message("m-$k-$seq-a", "physical", "我建议先散步，身体动起来心情也会好。", now, "happy", conversationKey = k))
+                bucket.add(Message("m-$k-$seq-b", "psychological", "同意～完成后我们一起记到日记里。", now, "happy", conversationKey = k))
+            }
+            "watch" -> {
+                bucket.add(Message("m-$k-$seq-a", "physical", "今天压力指数 42，不算高。", now, conversationKey = k))
+                bucket.add(Message("m-$k-$seq-b", "psychological", "元气值 68，晚上适合读会儿书。", now, conversationKey = k))
+            }
+        }
+        persistConversations()
+        // 只返回本桶消息——这是修复 P0 的关键一行
+        return ServiceResult.Ok(bucket.filter { !it.deleted }.toList())
+    }
+
+    override suspend fun setWatchPaused(accountId: String, paused: Boolean): ServiceResult<Boolean> {
+        watchPaused[key(accountId, "watch")] = paused
+        store?.watchPaused = paused
+        return ServiceResult.Ok(paused)
+    }
+
+    override suspend fun isWatchPaused(accountId: String): Boolean =
+        watchPaused[key(accountId, "watch")] ?: store?.watchPaused ?: false
+
+    override suspend fun setWatchTopic(accountId: String, topic: String) {
+        watchTopic[key(accountId, "watch")] = topic
+        store?.watchTopic = topic
+    }
+
+    override suspend fun getWatchTopic(accountId: String): String =
+        watchTopic[key(accountId, "watch")] ?: store?.watchTopic ?: "wellbeing"
+
+    override suspend fun shareWatchSummary(accountId: String): ServiceResult.Ok<String> =
+        ServiceResult.Ok("旁观摘要（演示）：两位搭子讨论了步行与读书，未包含任何私聊原文。")
+
+    // ---------------- 报告 ----------------
+
+    override suspend fun getReport(period: String, scope: String, anchor: String): ServiceResult.Ok<Report> {
+        val dayTasks = _tasks.filter { it.scope == scope && it.horizon == "short" }
+        // 昨日回顾：只取「确认日期 == anchor 的前一天」的任务，同一 id 去重。
+        // 这保证 12-10 当天完成的任务不会出现在 12-10 的昨日区，而 12-11 只出现一次。
+        val priorDay = Clock.previousDay(anchor)
+        val confirmedPrior = _tasks.filter { it.scope == scope && it.confirmedOn == priorDay }
+        val seeded = listOf(
+            Task("prev-walk", "physical", "short", "散步 15 分钟", "2026-12-09", "completed", "2026-12-09", source = "demo"),
+            Task("prev-note", "psychological", "short", "整理课堂笔记", "2026-12-09", "completed", "2026-12-09", source = "demo")
+        ).filter { it.scope == scope && it.dueDate == priorDay }
+        val previous = (seeded + confirmedPrior).distinctBy { it.id }
+        val startEnd = Clock.periodRange(period, anchor)
+
+        return ServiceResult.Ok(when {
+            period == "daily" && scope == "physical" -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("metrics", "基础生理状况", listOf(
+                        ReportRow("睡眠时长", "7 小时 12 分", source = "wearable"),
+                        ReportRow("运动记录", "步行 24 分", source = "wearable"),
+                        ReportRow("静息心率", "68 次/分", source = "wearable"),
+                        ReportRow("血氧", "暂无记录", source = "wearable")
+                    )),
+                    ReportSection("analysis", "健康分析", listOf(
+                        ReportRow("今天有步行记录，你也提到久坐。", null, source = "wearable + chat_summary")
+                    ))
+                ), dayTasks, previous)
+
+            period == "daily" && scope == "psychological" -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("wearable_mood", "手表状态", listOf(
+                        ReportRow("情绪健康", "暂无记录", source = "wearable"),
+                        ReportRow("压力指数", "42", source = "wearable"),
+                        ReportRow("元气值", "68", source = "wearable")
+                    )),
+                    ReportSection("day_log", "今天发生的事", listOf(
+                        ReportRow("完成小组讨论", null, source = "self_report"),
+                        ReportRow("认识了同组的同学", null, source = "chat_summary")
+                    ))
+                ), dayTasks, previous)
+
+            period == "monthly" && scope == "physical" -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("sleep", "睡眠质量", listOf(
+                        ReportRow("平均时长", "7 小时 08 分", source = "wearable"),
+                        ReportRow("睡眠规律", "有记录 26 天", source = "wearable")
+                    )),
+                    ReportSection("heart_oxygen", "心率与血氧", listOf(
+                        ReportRow("静息心率", "68 次/分", source = "wearable"),
+                        ReportRow("血氧", "暂无记录", source = "wearable")
+                    )),
+                    ReportSection("activity", "运动汇总", listOf(ReportRow("散步", "12 次", source = "wearable"))),
+                    ReportSection("analysis", "本月长期规划", listOf(
+                        ReportRow("每周散步 3 次", "按计划完成 3 周", source = "demo"))
+                    )
+                ), dayTasks, previous)
+
+            period == "monthly" && scope == "psychological" -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("wearable_mood", "本月状态", listOf(
+                        ReportRow("情绪自述", "整体平稳，偶有焦虑", source = "self_report"),
+                        ReportRow("手表压力指数", "32（示例数据）", source = "demo"),
+                        ReportRow("手表元气值", "76（示例数据）", source = "demo")
+                    )),
+                    ReportSection("diary_summary", "本月日记回顾", listOf(
+                        ReportRow("小组合作 · 认识新同学", null, source = "self_report"))
+                    )
+                ), dayTasks, previous)
+
+            period == "yearly" && scope == "physical" -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("metrics", "年度生理总览", listOf(
+                        ReportRow("平均睡眠时长", "7 小时 09 分", source = "wearable"),
+                        ReportRow("运动记录", "96 次", source = "wearable"),
+                        ReportRow("静息心率", "暂无记录", source = "wearable"),
+                        ReportRow("血氧", "覆盖不足", source = "wearable")
+                    )),
+                    ReportSection("trends", "睡眠时长趋势", listOf(
+                        ReportRow("1月", "6.9"), ReportRow("2月", "7.1"), ReportRow("3月", "7.3"),
+                        ReportRow("4月", "6.8"), ReportRow("5月", "7.0"), ReportRow("6月", "7.4"),
+                        ReportRow("7月", "7.2"), ReportRow("8月", "7.5"), ReportRow("9月", "7.1"),
+                        ReportRow("10月", "7.3"), ReportRow("11月", "7.6"), ReportRow("12月", "7.7")
+                    )),
+                    ReportSection("analysis", "年度目标回顾", listOf(
+                        ReportRow("每周散步 3 次", "阶段完成", source = "demo"),
+                        ReportRow("建立规律作息", "继续中", source = "demo"))
+                    )
+                ), dayTasks, previous)
+
+            else -> Report(period, scope, startEnd.first, startEnd.second,
+                listOf(
+                    ReportSection("wearable_mood", "年度情绪总览", listOf(
+                        ReportRow("情绪记录", "有记录 108 天", source = "wearable"),
+                        ReportRow("手表压力指数", "暂无记录", source = "wearable"),
+                        ReportRow("手表元气值", "暂无记录", source = "wearable")
+                    )),
+                    ReportSection("trends", "月度情绪记录", listOf(
+                        ReportRow("1月", "12"), ReportRow("2月", "8"), ReportRow("3月", "14"),
+                        ReportRow("4月", "10"), ReportRow("5月", "9"), ReportRow("6月", "8"),
+                        ReportRow("7月", "7"), ReportRow("8月", "15"), ReportRow("9月", "10"),
+                        ReportRow("10月", "9"), ReportRow("11月", "16"), ReportRow("12月", "15")
+                    )),
+                    ReportSection("milestones", "年度任务回顾", listOf(
+                        ReportRow("考研初试", "已完成", source = "self_report"))
+                    )
+                ), dayTasks, previous, source = "demo")
+        })
+    }
+
+    // ---------------- 任务 ----------------
+
+    override suspend fun getTasks(scope: String?): ServiceResult.Ok<List<Task>> =
+        ServiceResult.Ok(if (scope == null) _tasks.toList() else _tasks.filter { it.scope == scope })
+
+    override suspend fun createTask(scope: String, horizon: String, title: String, dueDate: String, reminderFrequency: String): ServiceResult.Ok<Task> {
+        val task = Task("t-${System.currentTimeMillis()}", scope, horizon, title, dueDate,
+            reminderFrequency = reminderFrequency, source = "demo")
+        _tasks.add(task)
+        persistTasks()
+        return ServiceResult.Ok(task)
+    }
+
+    override suspend fun confirmTask(id: String, eventId: String, status: String, confirmedOn: String): ServiceResult.Ok<Task> {
+        val idx = _tasks.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val cur = _tasks[idx]
+            // 幂等：同一 eventId 已确认则不重复记账
+            if (cur.eventId == eventId && cur.confirmedOn == confirmedOn) return ServiceResult.Ok(cur)
+            _tasks[idx] = cur.copy(status = status, confirmedOn = confirmedOn, eventId = eventId)
+            persistTasks()
+            return ServiceResult.Ok(_tasks[idx])
+        }
+        val fallback = Task(id, "physical", "short", "任务", dueDate = confirmedOn,
+            status = status, confirmedOn = confirmedOn, eventId = eventId, source = "demo")
+        _tasks.add(fallback)
+        persistTasks()
+        return ServiceResult.Ok(fallback)
+    }
+
+    override suspend fun rescheduleTask(id: String, newDueDate: String): ServiceResult.Ok<Task> {
+        val idx = _tasks.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            _tasks[idx] = _tasks[idx].copy(dueDate = newDueDate)
+            persistTasks()
+            return ServiceResult.Ok(_tasks[idx])
+        }
+        val fallback = Task(id, "physical", "short", "任务", newDueDate, source = "demo")
+        _tasks.add(fallback)
+        persistTasks()
+        return ServiceResult.Ok(fallback)
+    }
+
+    // ---------------- 热点 / 搭子 / 日记 ----------------
+
+    override suspend fun getTopics(): ServiceResult.Ok<List<Topic>> = ServiceResult.Ok(_topics.toList())
+
+    override suspend fun toggleTopicInterest(id: String): ServiceResult.Ok<List<Topic>> {
+        val i = _topics.indexOfFirst { it.id == id }
+        if (i >= 0) _topics[i] = _topics[i].copy(interested = !_topics[i].interested)
+        return ServiceResult.Ok(_topics.toList())
+    }
+
+    override suspend fun getCompanions(): ServiceResult.Ok<List<Companion>> = ServiceResult.Ok(_companions.toList())
+
+    override suspend fun generateBook(role: String, maxAge: Int): ServiceResult.Ok<Companion> {
+        val i = _companions.indexOfFirst { it.role == role }
+        if (i >= 0) {
+            val chapters = listOf(
+                BookChapter(12, "初见", "一段关于好奇心的旅程开始。"),
+                BookChapter(20, "同行", "在人群中找到自己的位置。")
+            )
+            _companions[i] = _companions[i].copy(
+                bookStatus = "ready", bookChapters = chapters,
+                bookMaxAge = maxAge, bookProgress = 100, bookUpdatedAt = Clock.today()
+            )
+            return ServiceResult.Ok(_companions[i])
+        }
+        return ServiceResult.Ok(Companion(role, "搭子", 20, emptyList(), bookStatus = "empty"))
+    }
+
+    override suspend fun getMilestones(): ServiceResult.Ok<List<Milestone>> = ServiceResult.Ok(listOf(
+        Milestone("calendar", "人生大事", "完成考研初试", "milestone"),
+        Milestone("people", "这一年认识的人", "在读书会认识了新朋友", "people"),
+        Milestone("book", "读过的书", "《小王子》", "book"),
+        Milestone("camera", "培养的新爱好", "开始练习摄影", "hobby")
+    ))
+
+    override suspend fun getDiaries(kind: String, role: String?): ServiceResult.Ok<List<DiaryEntry>> {
+        val base = _diaries.filter { it.kind == kind }
+        return ServiceResult.Ok(if (role == null) base else base.filter { it.role == role || it.kind == "ai" })
+    }
+
+    override suspend fun saveDiary(entry: DiaryEntry): ServiceResult.Ok<DiaryEntry> {
+        val idx = _diaries.indexOfFirst { it.id == entry.id }
+        if (idx >= 0) _diaries[idx] = entry else _diaries.add(entry)
+        return ServiceResult.Ok(entry)
+    }
+
+    // ---------------- 记忆 / 穿戴 ----------------
+
+    override suspend fun getMemories(accountId: String): ServiceResult.Ok<List<MemoryItem>> =
+        ServiceResult.Ok(_memories.filter { it.accountKey == accountId }.toList())
+
+    override suspend fun addMemory(accountId: String, content: String, source: String): ServiceResult.Ok<List<MemoryItem>> {
+        _memories.add(MemoryItem("mem-${System.currentTimeMillis()}", content, source, Clock.today(), accountKey = accountId))
+        return getMemories(accountId)
+    }
+
+    override suspend fun deleteMemory(accountId: String, id: String, kind: String, label: String): ServiceResult.Ok<List<MemoryItem>> {
+        val idx = _memories.indexOfFirst { it.id == id && it.accountKey == accountId }
+        if (idx >= 0) _memories[idx] = _memories[idx].copy(deletedAt = Clock.today())
+        return getMemories(accountId)
+    }
+
+    override suspend fun restoreMemory(accountId: String, id: String): ServiceResult.Ok<List<MemoryItem>> {
+        val idx = _memories.indexOfFirst { it.id == id && it.accountKey == accountId }
+        if (idx >= 0) _memories[idx] = _memories[idx].copy(deletedAt = null)
+        return getMemories(accountId)
+    }
+
+    override suspend fun getWearableState(accountId: String): ServiceResult.Ok<WearableState> = ServiceResult.Ok(_wearable)
+
+    override suspend fun setWearablePermission(accountId: String, state: String): ServiceResult.Ok<WearableState> {
+        val granted = state == "granted"
+        _wearable = _wearable.copy(
+            permissionState = state, permissionGranted = granted,
+            source = if (granted) "band" else "demo",
+            sourceName = if (granted) "示例手环（虚拟数据）" else "示例数据（未授权）",
+            lastSyncAt = if (granted) Clock.today() else null,
+            steps = if (granted) "24 分钟步行（示例）" else "暂无记录"
+        )
+        store?.wearablePermissionValue = state
+        return ServiceResult.Ok(_wearable)
+    }
+
+    // ---------------- 语音 / 探针 ----------------
+
+    override suspend fun transcribeVoice(audioPath: String): ServiceResult<String> =
+        ServiceResult.Ok("我想聊聊今天的事（演示转写，未接识别服务）")
+
+    override suspend fun ping(): ServiceResult<String> = ServiceResult.Ok("demo")
+
+    override suspend fun clearSessionCache() {
+        conversations.clear()
+        watchPaused.clear()
+        watchTopic.clear()
+        if (store != null) store.conversationsJson = null
+    }
+
+    // 供测试读取内部状态
+    fun debugBucket(accountId: String, mode: String): List<Message> = conversations[key(accountId, mode)]?.toList() ?: emptyList()
+    fun debugAllBuckets(): Set<String> = conversations.keys.toSet()
+    fun currentDraftForTest(): String = draftText
+    fun wasOnboardingSkippedForTest(): Boolean = onboardingSkipped
+}

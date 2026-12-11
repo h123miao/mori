@@ -1,0 +1,179 @@
+package com.mori.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mori.app.data.DataSource
+import com.mori.app.data.MoriRepository
+import com.mori.app.data.ServiceResult
+import com.mori.app.data.Task
+import com.mori.app.data.Topic
+import com.mori.app.ui.components.DemoBadge
+import com.mori.app.ui.components.SectionTitle
+import com.mori.app.ui.components.StatusChip
+import com.mori.app.ui.theme.Cream
+import com.mori.app.ui.theme.CreamCard
+import com.mori.app.ui.theme.DeepGreen
+import com.mori.app.ui.theme.Ink
+import com.mori.app.ui.theme.LineColor
+import com.mori.app.ui.theme.MintText
+import com.mori.app.ui.theme.MutedInk
+import com.mori.app.ui.theme.PaleGreen
+import com.mori.app.ui.theme.PaleOrange
+import com.mori.app.ui.theme.WarmOrange
+import kotlinx.coroutines.launch
+
+@Composable
+fun HomeScreen(
+    repo: MoriRepository,
+    accountId: String,
+    displayName: String,
+    dataSource: DataSource,
+    onOpenChat: (String) -> Unit,
+    onConfirmTask: (String) -> Unit
+) {
+    var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
+    var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
+    var hiddenTopics by remember { mutableStateOf(setOf<String>()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var taskError by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(refresh) {
+        when (val r = repo.getTasks()) { is ServiceResult.Ok -> tasks = r.data; is ServiceResult.Err -> taskError = r.message }
+        when (val r = repo.getTopics()) { is ServiceResult.Ok -> topics = r.data; else -> {} }
+    }
+
+    Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Text("你好，$displayName", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.height(4.dp))
+        Text("${todayLabel()} · ${if (dataSource == DataSource.API) "真实服务" else "免后端 Demo"}",
+            fontSize = 13.sp, color = if (dataSource == DataSource.API) WarmOrange else MutedInk)
+        Spacer(Modifier.height(20.dp))
+
+        SectionTitle("四种对话")
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ChatEntry("生理私聊", "阿衡 · 运动饮食", DeepGreen, PaleGreen, "physical", onOpenChat, Modifier.weight(1f))
+            ChatEntry("心理私聊", "小栖 · 倾诉倾听", WarmOrange, PaleOrange, "psychological", onOpenChat, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ChatEntry("三人群聊", "身心一起", MintText, PaleGreen, "group", onOpenChat, Modifier.weight(1f))
+            ChatEntry("看搭子聊天", "旁观 · 可暂停", MutedInk, CreamCard, "watch", onOpenChat, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(24.dp))
+
+        SectionTitle("今日提醒 · 任务有幂等 id")
+        Spacer(Modifier.height(12.dp))
+        taskError?.let { Text("服务状态：$it", fontSize = 12.sp, color = WarmOrange); Spacer(Modifier.height(8.dp)) }
+        tasks.filter { it.status == "pending" && it.horizon == "short" }.forEach { task ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+                .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(task.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text("提醒：${task.reminderFrequency} · id ${task.id}", fontSize = 10.sp, color = MutedInk)
+                    StatusChip(task.status)
+                }
+                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(DeepGreen)
+                    .clickable { onConfirmTask(task.id); refresh++ }.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    Text("已完成", fontSize = 12.sp, color = Color.White)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (tasks.none { it.status == "pending" && it.horizon == "short" }) {
+            Text("今日短期任务都确认啦。", fontSize = 13.sp, color = MutedInk)
+            Spacer(Modifier.height(10.dp))
+        }
+
+        SectionTitle("热点 · 公开来源")
+        Spacer(Modifier.height(12.dp))
+        topics.filter { it.id !in hiddenTopics }.forEach { topic ->
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+                .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                Text(topic.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Spacer(Modifier.height(4.dp))
+                Text(topic.summary, fontSize = 13.sp, color = MutedInk)
+                Spacer(Modifier.height(8.dp))
+                Text("来源：${topic.sourceName} · 发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开"}",
+                    fontSize = 11.sp, color = MintText)
+                Spacer(Modifier.height(4.dp))
+                Text(if (topic.url == null) "无可信原链接" else "查看原链接：${topic.url}",
+                    fontSize = 11.sp, color = if (topic.url == null) MutedInk else DeepGreen)
+                Spacer(Modifier.height(8.dp))
+                Text("不感兴趣", fontSize = 11.sp, color = WarmOrange, modifier = Modifier.clickable {
+                    coroutineScope.launch {
+                        when (val r = repo.toggleTopicInterest(topic.id)) {
+                            is ServiceResult.Ok -> { topics = r.data; hiddenTopics = hiddenTopics + topic.id }
+                            else -> hiddenTopics = hiddenTopics + topic.id
+                        }
+                    }
+                })
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("演示数据 · 来源与示例记录已标注", fontSize = 11.sp, color = MutedInk,
+            modifier = Modifier.align(Alignment.CenterHorizontally))
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun ChatEntry(title: String, subtitle: String, color: Color, bg: Color, mode: String,
+                      onOpen: (String) -> Unit, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(bg).clickable { onOpen(mode) }.padding(16.dp)) {
+        Box(Modifier.size(34.dp).clip(CircleShape).background(color.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Mic, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.height(3.dp))
+        Text(subtitle, fontSize = 11.sp, color = MutedInk)
+    }
+}
+
+/** 首页日期跟随真实日期，避免硬编码后与报告区间不一致 */
+private fun todayLabel(): String {
+    val today = com.mori.app.data.Clock.today()
+    val parts = today.split("-")
+    return if (parts.size == 3) "${parts[1].trimStart('0')} 月 ${parts[2].trimStart('0')} 日" else today
+}

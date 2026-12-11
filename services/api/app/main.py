@@ -1,0 +1,1102 @@
+"""MORI 业务服务：启动、路由与编排。
+
+只在 /v1 暴露业务接口；除 /healthz 与 /v1/session 外全部要求 Bearer token。
+客户端传来的 user_id 一律忽略，账号归属只由 token 决定。
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from . import (
+    BUILD_REVISION,
+    COMPANION_SERVICE_PROVIDER,
+    COMPANION_SERVICE_VERSION,
+    ROUND,
+    __version__,
+    clock,
+    companion_client,
+    context as ctx,
+    contracts as C,
+    reports,
+    store,
+)
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
+
+ALLOWED_IMAGE_MIME = {
+    "image/png": (b"\x89PNG",),
+    "image/jpeg": (b"\xff\xd8",),
+    "image/gif": (b"GIF8",),
+    "image/webp": (b"RIFF",),
+}
+ALLOWED_AUDIO_MIME = {"audio/webm", "audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg"}
+ALLOWED_MOODS = {"neutral", "happy", "angry"}
+
+
+def fail(status: int, code: str, message: str) -> None:
+    raise HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    store.init_db()
+    yield
+
+
+app = FastAPI(title="MORI business API", version=__version__, lifespan=lifespan)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_: Request, exc: HTTPException) -> JSONResponse:
+    detail = exc.detail
+    if isinstance(detail, dict) and "code" in detail:
+        error = {"code": str(detail["code"]), "message": str(detail.get("message", ""))}
+    else:
+        error = {"code": "http_error", "message": str(detail)}
+    return JSONResponse(status_code=exc.status_code, content={"error": error})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=400,
+        content={"error": {"code": "invalid_request", "message": str(exc.errors())[:500]}},
+    )
+
+
+def current_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    if not authorization or not authorization.startswith("Bearer "):
+        fail(401, "unauthorized", "缺少 Authorization: Bearer <token>")
+    user = store.get_user_by_token(authorization[7:].strip())
+    if not user:
+        fail(401, "invalid_token", "token 无效或已失效")
+    return user
+
+
+def check_role(value: str) -> str:
+    if value not in ("physical", "psychological"):
+        fail(400, "invalid_role", "role 只能是 physical 或 psychological")
+    return value
+
+
+def check_mode(value: str) -> str:
+    if value not in ("physical", "psychological", "group", "watch"):
+        fail(400, "invalid_mode", "mode 只能是 physical、psychological、group、watch")
+    return value
+
+
+def check_kind(value: str) -> str:
+    if value not in ("ai", "physical", "psychological"):
+        fail(400, "invalid_kind", "kind 只能是 ai、physical、psychological")
+    return value
+
+
+def check_day(value: str | None, field: str = "day") -> date:
+    if not value:
+        fail(400, "invalid_date", f"{field} 必填，格式 YYYY-MM-DD")
+    try:
+        return store.parse_day(value)
+    except ValueError:
+        fail(400, "invalid_date", f"{field} 必须是 YYYY-MM-DD")
+
+
+def validate_image(image_base64: str | None, image_mime: str | None) -> None:
+    if image_base64 is None and image_mime is None:
+        return
+    if not image_base64 or not image_mime:
+        fail(400, "invalid_image", "图片需要同时提供 image_base64 与 image_mime")
+    if image_mime not in ALLOWED_IMAGE_MIME:
+        fail(400, "invalid_image", "仅支持 image/png、image/jpeg、image/gif、image/webp")
+    max_bytes = int(os.getenv("MORI_MAX_IMAGE_BYTES", "2097152"))
+    if len(image_base64) > max_bytes * 2:
+        fail(413, "image_too_large", "图片 base64 长度超过限制")
+    try:
+        raw = base64.b64decode(image_base64, validate=True)
+    except (binascii.Error, ValueError):
+        fail(400, "invalid_image", "image_base64 不是合法的 base64")
+    if len(raw) > max_bytes:
+        fail(413, "image_too_large", "图片体积超过限制")
+    if not raw.startswith(ALLOWED_IMAGE_MIME[image_mime]):
+        fail(400, "invalid_image", "图片内容与声明的 MIME 类型不一致")
+    if image_mime == "image/webp" and not raw.startswith(b"RIFF"):
+        fail(400, "invalid_image", "WebP 图片头不正确")
+
+
+def validate_audio(audio_base64: str | None, audio_mime: str | None) -> None:
+    """录音入口校验：与图片对称，只做格式/体积检查，原始音频不落库。"""
+    if audio_base64 is None and audio_mime is None:
+        return
+    if not audio_base64 or not audio_mime:
+        fail(400, "invalid_audio", "录音需要同时提供 audio_base64 与 audio_mime")
+    if audio_mime not in ALLOWED_AUDIO_MIME:
+        fail(400, "invalid_audio", "仅支持 audio/webm、audio/wav、audio/mpeg、audio/mp4、audio/ogg")
+    try:
+        raw = base64.b64decode(audio_base64, validate=True)
+    except (binascii.Error, ValueError):
+        fail(400, "invalid_audio", "audio_base64 不是合法的 base64")
+    max_bytes = int(os.getenv("MORI_MAX_AUDIO_BYTES", "5242880"))
+    if len(raw) > max_bytes:
+        fail(413, "audio_too_large", "录音体积超过限制")
+
+
+def _topic_id(topic: str | None) -> str | None:
+    return f"topic_demo_{topic}" if topic else None
+
+
+def _today_of(user: dict[str, Any]) -> str:
+    return store.user_today(user).isoformat()
+
+
+AUDIENCES = {"self", "other_companion", "group", "watch", "recommendation", "third_party"}
+FREQUENCIES = {"once", "daily", "weekly"}
+MEMORY_KINDS = {"diary", "summary", "chat"}
+
+
+def check_local_datetime(value: str, field: str, timezone_name: str) -> str:
+    try:
+        store.parse_local(value, timezone_name)
+    except (ValueError, TypeError):
+        fail(400, "invalid_datetime", f"{field} 必须是可解析的本地时间，如 2026-12-10T09:00")
+    return value
+
+
+def check_audience(value: str) -> str:
+    if value not in AUDIENCES:
+        fail(400, "invalid_audience", "audience 不在允许列表内")
+    return value
+
+
+def wearable_window(user: dict[str, Any]) -> tuple[date, date]:
+    try:
+        days = int(os.getenv("MORI_WEARABLE_WINDOW_DAYS", "366"))
+    except ValueError:
+        days = 366
+    today = store.user_today(user)
+    return today - timedelta(days=max(1, days)), today + timedelta(days=1)
+
+
+def check_wearable_source(source: str, source_name: str) -> None:
+    if source not in ("wearable", "demo"):
+        fail(400, "unsupported_source", "source 只能是 wearable 或 demo")
+    if not source_name.strip():
+        fail(400, "unsupported_source", "source_name 不能为空，需标明数据来源")
+    if source == "demo" and "演示" not in source_name and "demo" not in source_name.lower():
+        fail(400, "unsupported_source", "demo 记录的 source_name 必须包含“演示”或 demo 标识")
+    if source == "wearable" and "演示" in source_name:
+        fail(400, "unsupported_source", "真实穿戴记录不能标为演示来源")
+
+
+def check_memory_kind(value: str) -> str:
+    if value not in MEMORY_KINDS:
+        fail(400, "invalid_memory_kind", "kind 只能是 diary、summary、chat")
+    return value
+
+
+# ---------- 健康检查与账户 ----------
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/v1/version")
+def version() -> dict[str, str]:
+    """运行期版本证据：业务源码版本、轮次、可控时钟，以及对接的 8001 模型服务元数据。"""
+    companion_url = (os.getenv("MORI_COMPANION_URL") or "").strip().rstrip("/")
+    return {
+        "version": __version__,
+        "round": ROUND,
+        "build_revision": BUILD_REVISION,
+        "clock": clock.now_iso(),
+        "companion_version": (companion_client.peer_version() or "unavailable") if companion_url else COMPANION_SERVICE_VERSION,
+        "companion_provider": COMPANION_SERVICE_PROVIDER,
+        "companion_port": companion_url or "in-process-mock",
+        "verified_date": clock.local_date("Asia/Shanghai").isoformat(),
+        "source": "services/api/app",
+    }
+
+
+@app.post("/v1/session", response_model=C.SessionOut)
+def create_session(payload: C.SessionIn) -> dict[str, Any]:
+    user = store.create_user(payload.display_name.strip() or "演示用户", payload.timezone or "Asia/Shanghai")
+    return {
+        "user_id": user["user_id"],
+        "account_id": user["user_id"],
+        "token": user["token"],
+        "display_name": user["display_name"],
+        "timezone": user["timezone"],
+        "onboarding_complete": bool(user["onboarding_complete"]),
+    }
+
+
+@app.get("/v1/account", response_model=C.AccountOut)
+def get_account(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {
+        "user_id": user["user_id"],
+        "account_id": user["user_id"],
+        "display_name": user["display_name"],
+        "timezone": user["timezone"],
+        "onboarding_complete": bool(user["onboarding_complete"]),
+    }
+
+
+@app.post("/v1/onboarding")
+def onboarding(payload: C.OnboardingIn, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """首次问答：心理第一章生成可编辑草稿；生理档案另表保存。"""
+    onboarding_data = store.get_onboarding(user["user_id"])
+    health = payload.health_profile.model_dump()
+    # 首次问答没有分享许可，草稿在本地 mock 生成，绝不把身心数据发给真实模型。
+    summary = companion_client.mock_summary({
+        "kind": "onboarding",
+        "facts": [
+            {"label": "当前心情", "value": payload.mood or "未填写", "source": "self_report", "day": _today_of(user)},
+        ],
+        "notes": (
+            (payload.interests or [])
+            + (payload.concerns or [])
+            + [v for v in (payload.emotional_pressure, payload.financial_pressure) if v]
+        ),
+    })
+    draft = store.create_diary(
+        user_id=user["user_id"],
+        kind="psychological",
+        origin="user",  # 用户自己的第一章草稿：允许编辑和确认，不是只读 AI 日记
+        role=None,
+        title=summary.get("title") or "心理第一章",
+        body=summary.get("body") or "",
+        day=_today_of(user),
+        status="draft",
+        readonly=False,
+        use_in_chat=False,
+    )
+    store.save_onboarding(
+        user["user_id"], payload.mood, payload.interests, payload.research_topics,
+        payload.concerns, health, draft["id"],
+        payload.emotional_pressure, payload.financial_pressure,
+    )
+    store.set_onboarding_complete(user["user_id"])
+    return {"draft": draft}
+
+
+@app.post("/v1/voice/transcribe", response_model=C.VoiceTranscript)
+def transcribe_voice(
+    audio: UploadFile = File(...), role: str = Form("psychological"),
+    user: dict[str, Any] = Depends(current_user),
+) -> C.VoiceTranscript:
+    role = check_role(role)
+    max_bytes = int(os.getenv("MORI_MAX_AUDIO_BYTES", "5242880"))
+    data = audio.file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        fail(413, "audio_too_large", "录音体积超过限制")
+    mime = "audio/mp4" if audio.content_type in ("audio/m4a", "audio/x-m4a") else audio.content_type
+    encoded = base64.b64encode(data).decode("ascii")
+    validate_audio(encoded, mime)
+    try:
+        payload = {"audio_base64": encoded, "audio_mime": mime, "role": role}
+        result = companion_client.transcribe(payload)
+        return C.VoiceTranscript.model_validate(result)
+    except (httpx.HTTPError, ValueError):
+        fail(502, "transcription_unavailable", "转写服务暂不可用，请保留录音后重试")
+
+
+# ---------- 搭子、年表、模型配置 ----------
+
+@app.get("/v1/companions")
+def list_companions(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": store.list_companions(user["user_id"])}
+
+
+@app.put("/v1/companions/{role}", response_model=C.Companion)
+def update_companion(
+    role: str, payload: C.CompanionIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(role)
+    companion = store.update_companion(
+        user["user_id"], role, payload.name.strip() or "搭子", payload.age, payload.keywords
+    )
+    return companion
+
+
+@app.post("/v1/companions/{role}/book", response_model=C.CompanionBook)
+def create_book(
+    role: str, payload: C.BookIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(role)
+    companion = store.get_companion(user["user_id"], role) or {}
+    request: dict[str, Any] = {
+        "role": role,
+        # 归属绑定：模型书籍按当前账户与搭子角色归属，模型服务回传时带上供持久化校验。
+        "owner_user_id": user["user_id"],
+        "name": companion.get("name", "搭子"),
+        "age": companion.get("age", 24),
+        "keywords": companion.get("keywords", []),
+        "max_age": payload.max_age,
+    }
+    # 真实模型只收到无个人信息的探针式年表请求。
+    config = store.provider_configs(user["user_id"]).get(role, {})
+    if config.get("api_key"):
+        request["keywords"] = []
+        request["provider_config"] = config
+    result = companion_client.book(request)
+    chapters = [
+        {"age": int(ch["age"]), "title": str(ch["title"]), "summary": str(ch.get("summary", ""))}
+        for ch in result.get("chapters", []) if int(ch.get("age", 0)) <= payload.max_age
+    ]
+    mode_used = result.get("mode_used", "mock")
+    model_version = (
+        COMPANION_SERVICE_VERSION if mode_used == "live" else "mock-local"
+    )
+    provider = (
+        COMPANION_SERVICE_PROVIDER if mode_used == "live" else "mock-local"
+    )
+    # 持久化校验：模型回传的 owner 必须与当前 token 归属一致，否则拒绝落库。
+    returned_owner = result.get("owner_user_id")
+    if returned_owner not in (None, user["user_id"]):
+        fail(409, "book_owner_mismatch", "模型书籍归属与当前账户不一致，已拒绝写入")
+    store.save_book(user["user_id"], role, chapters, model_version, provider)
+    return store.get_book(user["user_id"], role)
+
+
+@app.get("/v1/companions/{role}/book", response_model=C.CompanionBook)
+def get_book(role: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return store.get_book(user["user_id"], check_role(role))
+
+
+@app.put("/v1/companions/{role}/model", response_model=C.ModelConfigOut)
+def set_model(
+    role: str, payload: C.ModelConfigIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(role)
+    # api_key 只进进程内存；返回值不含密钥，日志也不记录。
+    return store.update_model_config(
+        user["user_id"], role, payload.provider_id, payload.model.strip() or "default", payload.api_key
+    )
+
+
+@app.post("/v1/companions/{role}/model/test", response_model=C.ModelTestOut)
+def test_model(role: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    role = check_role(role)
+    config = store.provider_configs(user["user_id"]).get(role, {})
+    result = companion_client.model_test({"role": role, "provider_config": config})
+    status = str(result.get("model_status", "error"))
+    companion = store.get_companion(user["user_id"], role) or {}
+    if companion.get("provider_id") == "mock":
+        shown_status = "mock" if status in ("ok", "mock") else status
+    else:
+        shown_status = status
+    store.set_model_status(user["user_id"], role, shown_status)
+    return {"role": role, "model_status": shown_status, "message": str(result.get("message", ""))}
+
+
+# ---------- 四种聊天 ----------
+
+@app.get("/v1/chat/{mode}")
+def get_chat(mode: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": store.list_messages(user["user_id"], check_mode(mode))}
+
+
+@app.get("/v1/chat/watch/state", response_model=C.WatchPauseOut)
+def get_watch_state(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """旁观状态：暂停后不再产生新一轮，换主题即恢复并触发新对话。"""
+    return {"mode": "watch", "paused": store.get_watch_paused(user["user_id"])}
+
+
+@app.post("/v1/chat/watch/pause", response_model=C.WatchPauseOut)
+def pause_watch(
+    payload: C.WatchPauseIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    return {
+        "mode": "watch",
+        "paused": store.set_watch_paused(user["user_id"], payload.paused),
+    }
+
+
+@app.post("/v1/chat/{mode}/turn", response_model=C.ChatTurnOut)
+def chat_turn(
+    mode: str, payload: C.ChatTurnIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    mode = check_mode(mode)
+    user_id = user["user_id"]
+    cached = store.get_turn_response(user_id, payload.request_id)
+    if cached:
+        return cached
+    if mode == "watch" and store.get_watch_paused(user_id):
+        fail(409, "watch_paused", "旁观已暂停，先恢复或更换主题后再开始新一轮")
+
+    text = (payload.text or "").strip()
+    if mode == "watch":
+        if text:
+            fail(400, "watch_rejects_text", "watch 会话不接受用户正文，只能用 topic 启动一轮")
+        if not payload.topic:
+            fail(400, "topic_required", "watch 会话需要 topic")
+    elif not text and not payload.image_base64 and not payload.audio_base64:
+        fail(400, "empty_input", "普通聊天需要文字、图片或录音")
+    validate_image(payload.image_base64, payload.image_mime)
+    validate_audio(payload.audio_base64, payload.audio_mime)
+
+    today = _today_of(user)
+    personas = [
+        {
+            "role": c["role"], "name": c["name"], "age": c["age"], "keywords": c["keywords"],
+        }
+        for c in store.list_companions(user_id)
+    ]
+    scopes = [mode] if mode in ("physical", "psychological") else ["physical", "psychological"]
+    open_tasks = [t for scope in scopes for t in store.pending_today(user_id, today, scope)]
+
+    # 一次性提醒：只在用户同意且任务时点已到时触发；读数不会触发也不会自动完成任务。
+    reminder_prompts: list[dict[str, Any]] = []
+    reminder_context: list[dict[str, Any]] = []
+    for reminder in store.due_reminders(user_id, user):
+        reminder_context.append({
+            "reminder_id": reminder["id"], "task_id": reminder["task_id"],
+            "title": reminder["title"], "trigger_at": reminder["trigger_at"],
+            "frequency": reminder["frequency"],
+        })
+        if store.record_reminder_event(
+            user_id, reminder, "triggered", f"任务时点已到：{reminder['title']}"
+        ):
+            reminder_prompts.append(C.ReminderPrompt(
+                reminder_id=reminder["id"], task_id=reminder["task_id"],
+                text=reminder["title"], trigger_at=reminder["trigger_at"],
+                frequency=reminder["frequency"], consent=bool(reminder["consent"]),
+            ).model_dump())
+
+    context_payload = ctx.assemble(
+        user, mode,
+        request_id=payload.request_id, text=text, topic=payload.topic,
+        share_summary=payload.share_summary, personas=personas,
+        open_tasks=open_tasks, reminders=reminder_context, today=today,
+        topic_candidates=store.list_topics(user_id),
+    )
+    if mode == "physical" and payload.share_wearable:
+        step_facts = [
+            {"id": f"wearable_steps_{index}", "label": f"步数（{record['source_name']}）"[:80],
+             "value": f"{record['value']} 步", "source": "wearable", "day": today}
+            for index, record in enumerate(store.list_wearables(user_id, today, today))
+            if record["source"] == "wearable" and record["metric_key"] == "steps" and record["value"] is not None
+        ]
+        context_payload = {**context_payload, "facts": [*context_payload["facts"], *step_facts[:20]]}
+    configs = store.provider_configs(user_id)
+    request: dict[str, Any] = {
+        "mode": mode,
+        "text": text or None,
+        "topic": payload.topic,
+        "image_base64": payload.image_base64,
+        "image_mime": payload.image_mime,
+        "audio_base64": payload.audio_base64,
+        "audio_mime": payload.audio_mime,
+        "personas": context_payload["companions"],
+        "provider_configs": {role: configs[role] for role in scopes if role in configs},
+        "context": context_payload,
+    }
+
+    missing_key = any(
+        configs.get(role, {}).get("provider_id", "mock") != "mock" and not configs[role].get("api_key")
+        for role in scopes
+    )
+    if missing_key:
+        result = companion_client.mock_turn(request)
+        result["notice"] = "模型密钥缺失（重启后需重填），已使用 mock；未发送任何身心数据。"
+    else:
+        result = companion_client.turn(request)
+
+    incoming: list[dict[str, Any]] = []
+    if mode != "watch":
+        if text:
+            incoming.append({"speaker": "user", "text": text, "mood": "neutral"})
+        elif payload.image_base64:
+            incoming.append({
+                "speaker": "user", "text": f"[图片：{payload.image_mime}]（仅本轮处理）", "mood": "neutral",
+            })
+        elif payload.audio_base64:
+            incoming.append({
+                "speaker": "user", "text": f"[录音：{payload.audio_mime}]（仅本轮处理）", "mood": "neutral",
+            })
+    tid = _topic_id(payload.topic)
+    model_messages = []
+    for msg in result.get("messages", []):
+        item = {
+            "speaker": msg.get("speaker") if msg.get("speaker") in ("physical", "psychological") else "physical",
+            "text": str(msg.get("text", "")),
+            "mood": msg.get("mood") if msg.get("mood") in ALLOWED_MOODS else "neutral",
+            "topic_id": tid,
+        }
+        model_messages.append(item)
+    stored = store.add_messages(user_id, mode, incoming + model_messages)
+
+    drafts = []
+    for suggestion in result.get("diary_suggestions", []):
+        kind = suggestion.get("kind") if suggestion.get("kind") in ("ai", "physical", "psychological") else "ai"
+        role = suggestion.get("role")
+        if role not in ("physical", "psychological"):
+            role = kind if kind in ("physical", "psychological") else None
+        # 生理/心理 AI 草稿：本人可确认可编辑；角色 AI 日记：只读。
+        editable = kind in ("physical", "psychological")
+        drafts.append(store.create_diary(
+            user_id=user_id,
+            kind=kind,
+            origin="ai",
+            role=role,
+            title=str(suggestion.get("title", "AI 日记草稿")),
+            body=str(suggestion.get("body", "")),
+            day=today,
+            status="draft",
+            readonly=not editable,
+            use_in_chat=False,
+        ))
+
+    goal_suggestions = []
+    for goal in result.get("goal_suggestions", []):
+        goal_suggestions.append({
+            "scope": goal.get("scope", "physical"),
+            "horizon": goal.get("horizon", "short"),
+            "title": str(goal.get("title", "")),
+            "due_date": goal.get("due_date") or today,
+        })
+
+    response = {
+        "messages": stored,
+        "task_prompts": open_tasks,
+        "drafts": drafts,
+        "mode_used": result.get("mode_used", "mock"),
+        "notice": result.get("notice") or (
+            "模型未完成本轮请求，已使用演示回复。" if result.get("degraded_reason") else None
+        ),
+        # 模型建议不落库、不确认；用户明确 POST /v1/tasks 后才成为任务。
+        "goal_suggestions": goal_suggestions,
+        "reminder_prompts": reminder_prompts,
+        "context_diagnostic": ctx.diagnostic(),
+    }
+    store.save_turn_response(user_id, payload.request_id, mode, response)
+    return response
+
+
+# ---------- 日记 ----------
+
+@app.get("/v1/diaries/{kind}")
+def get_diaries(
+    kind: str,
+    role: str | None = Query(default=None),
+    origin: str | None = Query(default=None, description="user=我的记录，ai=AI 总结"),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    kind = check_kind(kind)
+    if role is not None:
+        role = check_role(role)
+    if origin is not None and origin not in ("user", "ai"):
+        fail(400, "invalid_origin", "origin 只能是 user 或 ai")
+    return {
+        "items": store.list_diaries(user["user_id"], kind=kind, role=role, origin=origin)
+    }
+
+
+@app.post("/v1/diaries/{kind}")
+def create_diary(
+    kind: str, payload: C.DiaryIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    kind = check_kind(kind)
+    if kind == "ai":
+        fail(403, "ai_diary_readonly", "AI 日记只读，不能由用户创建")
+    check_day(payload.day)
+    return store.create_diary(
+        user_id=user["user_id"],
+        kind=kind,
+        origin="user",
+        role=None,
+        title=payload.title,
+        body=payload.body,
+        day=payload.day,
+        status="confirmed",
+        readonly=False,
+        use_in_chat=payload.use_in_chat,
+        archive_tag=payload.archive_tag,
+        is_example=payload.example,
+    )
+
+
+@app.patch("/v1/diaries/{diary_id}")
+def patch_diary(
+    diary_id: str, payload: C.DiaryPatch, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    diary = store.get_diary(user["user_id"], diary_id)
+    if not diary:
+        fail(404, "not_found", "日记不存在")
+    if diary["kind"] == "ai" or diary["readonly"]:
+        fail(403, "ai_diary_readonly", "角色 AI 日记只读；生理/心理 AI 草稿可由本人确认和编辑")
+    changes = payload.model_dump(exclude_unset=True)
+    target_status = changes.get("status") or diary["status"]
+    if changes.get("use_in_chat") is True and target_status != "confirmed":
+        fail(400, "diary_not_confirmed", "先确认草稿，才能标记为可用于对话")
+    updated = store.update_diary(user["user_id"], diary_id, changes)
+    return updated
+
+
+# ---------- 任务 ----------
+
+@app.get("/v1/tasks")
+def get_tasks(
+    scope: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    if scope is not None:
+        scope = check_role(scope)
+    return {"items": store.list_tasks(user["user_id"], scope)}
+
+
+@app.post("/v1/tasks", response_model=C.Task)
+def create_task(payload: C.TaskIn, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    check_day(payload.due_date, "due_date")
+    parent = None
+    if payload.parent_id:
+        parent = store.get_task(user["user_id"], payload.parent_id)
+        if not parent:
+            fail(404, "not_found", "父任务不存在")
+        if parent["scope"] != payload.scope:
+            fail(400, "scope_mismatch", "子任务必须与父任务同一范围")
+    return store.create_task(
+        user["user_id"], payload.scope, payload.horizon, payload.title, payload.due_date, payload.parent_id
+    )
+
+
+@app.post("/v1/tasks/{task_id}/confirm", response_model=C.Task)
+def confirm_task(
+    task_id: str, payload: C.TaskConfirmIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    task = store.get_task(user["user_id"], task_id)
+    if not task:
+        fail(404, "not_found", "任务不存在")
+    previous = store.get_task_event_any(payload.event_id)
+    if previous:
+        if previous["user_id"] != user["user_id"]:
+            fail(409, "event_id_conflict", "event_id 已被其他账户使用")
+        return json.loads(previous["response_json"])
+    check_day(payload.confirmed_on, "confirmed_on")
+    updated = dict(task)
+    updated["status"] = payload.status
+    updated["confirmed_on"] = payload.confirmed_on
+    return store.confirm_task(
+        user["user_id"], task_id, payload.event_id, payload.status, payload.confirmed_on, updated
+    )
+
+
+# ---------- 报告 ----------
+
+@app.get("/v1/reports/{period}", response_model=C.Report)
+def get_report(
+    period: str,
+    scope: str = Query(default="physical"),
+    anchor: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    if period not in ("daily", "monthly", "yearly"):
+        fail(400, "invalid_period", "period 只能是 daily、monthly、yearly")
+    scope = check_role(scope)
+    anchor_date = store.parse_day(anchor) if anchor else store.user_today(user)
+    anchor_s = anchor_date.isoformat()
+    version = int(user["data_version"])
+    cached = store.get_report_cache(user["user_id"], period, scope, anchor_s, version)
+    if cached:
+        return cached
+    report = reports.build_report(user, period, scope, anchor_date)
+    store.set_report_cache(user["user_id"], period, scope, anchor_s, version, report)
+    return report
+
+
+# ---------- 穿戴、话题、小家 ----------
+
+@app.get("/v1/wearables/status", response_model=C.WearableStatusOut)
+@app.get("/v1/wearables/state", response_model=C.WearableStatusOut)
+def wearable_status(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    start, end = wearable_window(user)
+    today = _today_of(user)
+    records = store.list_wearables(user["user_id"], today, today)
+    real = [r for r in records if r["source"] == "wearable"]
+    unavailable = os.getenv("MORI_WEARABLE_UNAVAILABLE", "") in ("1", "true", "True")
+    return {
+        "available": bool(real) and not unavailable,
+        "reason": "device_unavailable" if unavailable else ("no_recent_data" if not real else None),
+        "source": real[0]["source"] if real else None,
+        "source_name": real[0]["source_name"] if real else None,
+        "last_sync_at": max((r["created_at"] for r in real), default=None),
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
+    }
+
+
+@app.post("/v1/wearables/import", response_model=C.WearableImportOut)
+def import_wearables(
+    payload: C.WearableImportIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, int]:
+    if os.getenv("MORI_WEARABLE_UNAVAILABLE", "") in ("1", "true", "True"):
+        fail(503, "wearable_unavailable", "穿戴设备当前不可用，未写入任何记录")
+    start, end = wearable_window(user)
+    records = []
+    for rec in payload.records:
+        day = check_day(rec.day)
+        if not rec.metric_key.strip():
+            fail(400, "invalid_metric", "metric_key 不能为空")
+        check_wearable_source(rec.source, rec.source_name)
+        if not (start <= day <= end):
+            fail(400, "outside_time_window", f"日期需在 {start} 至 {end} 的时间窗内")
+        records.append(rec.model_dump())
+    accepted, updated, unchanged = store.import_wearables(user["user_id"], records)
+    return {"accepted": accepted, "updated": updated, "unchanged": unchanged}
+
+
+@app.get("/v1/topics")
+def get_topics(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    # 演示/示例话题带 demo=true；真实内容必须同时具备 source 与可访问 url。
+    items = []
+    for item in store.list_topics(user["user_id"]):
+        if not item["demo"] and (not item.get("source") or not item.get("url")):
+            continue
+        items.append(item)
+    return {"items": items}
+
+
+@app.get("/v1/room", response_model=C.RoomOut)
+def get_room(user: dict[str, Any] = Depends(current_user)) -> dict[str, str]:
+    return store.get_room(user["user_id"])
+
+
+@app.put("/v1/room", response_model=C.RoomOut)
+def put_room(payload: C.RoomOut, user: dict[str, Any] = Depends(current_user)) -> dict[str, str]:
+    return store.set_room(user["user_id"], payload.physical_outfit, payload.psychological_outfit)
+
+
+# ---------- 数据授权与上下文隔离 ----------
+
+@app.get("/v1/context/diagnostic", response_model=C.ContextDiagnosticOut)
+def context_diagnostic(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return ctx.diagnostic()
+
+
+@app.post("/v1/shared-summaries", response_model=C.SharedSummaryOut)
+def create_shared_summary(
+    payload: C.SharedSummaryIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    title = payload.title.strip()
+    body = payload.body.strip()
+    if not title or not body:
+        fail(400, "invalid_summary", "摘要标题与正文不能为空")
+    return store.create_shared_summary(
+        user["user_id"], payload.scope, title, body, list(payload.audiences)
+    )
+
+
+@app.get("/v1/shared-summaries")
+def list_shared_summaries(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": store.list_shared_summaries(user["user_id"])}
+
+
+@app.post("/v1/shared-summaries/{summary_id}/revoke", response_model=C.SharedSummaryOut)
+def revoke_shared_summary(
+    summary_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    result = store.revoke_shared_summary(user["user_id"], summary_id)
+    if not result:
+        fail(404, "not_found", "摘要不存在")
+    result["authorizations"] = store.list_authorizations(user["user_id"], summary_id=summary_id)
+    return result
+
+
+@app.get("/v1/authorizations")
+def list_authorizations(
+    scope: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    if scope is not None:
+        scope = check_role(scope)
+    if status is not None and status not in ("active", "rejected", "revoked"):
+        fail(400, "invalid_status", "status 只能是 active、rejected、revoked")
+    return {"items": store.list_authorizations(user["user_id"], scope, status)}
+
+
+@app.post("/v1/authorizations", response_model=C.AuthorizationOut)
+def create_authorization(
+    payload: C.AuthorizationIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    check_audience(payload.audience)
+    try:
+        return store.create_authorization(
+            user["user_id"], payload.scope, payload.audience, payload.summary_id, payload.note
+        )
+    except LookupError:
+        fail(404, "not_found", "摘要不存在或已停用")
+    except ValueError:
+        fail(400, "scope_mismatch", "授权范围与摘要范围不一致")
+
+
+@app.post("/v1/authorizations/{auth_id}/reject", response_model=C.AuthorizationOut)
+def reject_authorization(
+    auth_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    result = store.reject_authorization(user["user_id"], auth_id)
+    if not result:
+        fail(404, "not_found", "授权不存在")
+    return result
+
+
+@app.delete("/v1/authorizations/{auth_id}", response_model=C.AuthorizationOut)
+def revoke_authorization(
+    auth_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    result = store.revoke_authorization(user["user_id"], auth_id)
+    if not result:
+        fail(404, "not_found", "授权不存在")
+    return result
+
+
+@app.get("/v1/retrieval-cache")
+def retrieval_cache(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    with store.db() as conn:
+        rows = conn.execute(
+            "SELECT cache_key,scope,authorization_id,created_at FROM retrieval_cache "
+            "WHERE user_id=? ORDER BY cache_key", (user["user_id"],)
+        ).fetchall()
+    return {"items": [dict(r) for r in rows], "count": len(rows)}
+
+
+# ---------- 一次性提醒 ----------
+
+@app.post("/v1/reminders", response_model=C.ReminderOut)
+def create_reminder(
+    payload: C.ReminderIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    task = store.get_task(user["user_id"], payload.task_id)
+    if not task:
+        fail(404, "not_found", "任务不存在")
+    if not payload.consent:
+        fail(400, "consent_required", "提醒必须获得用户明确同意")
+    if payload.frequency not in FREQUENCIES:
+        fail(400, "invalid_frequency", "frequency 只能是 once、daily、weekly")
+    check_local_datetime(payload.trigger_at, "trigger_at", user["timezone"])
+    reminder = store.create_reminder(
+        user["user_id"], payload.task_id, payload.title.strip() or task["title"],
+        payload.trigger_at, user["timezone"], True, payload.frequency, payload.note,
+    )
+    store.record_reminder_event(user["user_id"], reminder, "created", "用户同意后创建提醒")
+    return store.get_reminder(user["user_id"], reminder["id"])  # type: ignore[return-value]
+
+
+@app.get("/v1/reminders")
+def list_reminders(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": store.list_reminders(user["user_id"])}
+
+
+@app.get("/v1/reminders/{reminder_id}", response_model=C.ReminderOut)
+def get_reminder(
+    reminder_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    reminder = store.get_reminder(user["user_id"], reminder_id)
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    events: list[dict[str, Any]] = []
+    for item in store.list_reminders(user["user_id"]):
+        if item["id"] == reminder_id:
+            events = item["events"]
+            break
+    reminder["events"] = events
+    return reminder
+
+
+@app.post("/v1/reminders/{reminder_id}/close", response_model=C.ReminderOut)
+def close_reminder(
+    reminder_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    reminder = store.set_reminder_status(user["user_id"], reminder_id, "closed")
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    store.record_reminder_event(user["user_id"], reminder, "closed", "用户关闭提醒")
+    return store.get_reminder(user["user_id"], reminder_id)  # type: ignore[return-value]
+
+
+@app.post("/v1/reminders/{reminder_id}/skip", response_model=C.ReminderOut)
+def skip_reminder(
+    reminder_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    reminder = store.set_reminder_status(user["user_id"], reminder_id, "skipped")
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    store.record_reminder_event(user["user_id"], reminder, "skipped", "用户跳过本轮提醒")
+    return store.get_reminder(user["user_id"], reminder_id)  # type: ignore[return-value]
+
+
+@app.post("/v1/reminders/{reminder_id}/reschedule", response_model=C.ReminderOut)
+def reschedule_reminder(
+    reminder_id: str, payload: C.ReminderRescheduleIn,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    check_local_datetime(payload.trigger_at, "trigger_at", user["timezone"])
+    reminder = store.reschedule_reminder(user["user_id"], reminder_id, payload.trigger_at)
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    store.record_reminder_event(
+        user["user_id"], reminder, "rescheduled", f"改期至 {payload.trigger_at}"
+    )
+    return store.get_reminder(user["user_id"], reminder_id)  # type: ignore[return-value]
+
+
+@app.post("/v1/reminders/{reminder_id}/frequency", response_model=C.ReminderOut)
+def set_reminder_frequency(
+    reminder_id: str, payload: C.ReminderFrequencyIn,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    if payload.frequency not in FREQUENCIES:
+        fail(400, "invalid_frequency", "frequency 只能是 once、daily、weekly")
+    reminder = store.set_reminder_status(
+        user["user_id"], reminder_id, "scheduled", bump_revision=True
+    )
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    with store.db() as conn:
+        conn.execute(
+            "UPDATE reminders SET frequency=? WHERE id=? AND user_id=?",
+            (payload.frequency, reminder_id, user["user_id"]),
+        )
+    store.record_reminder_event(
+        user["user_id"], reminder, "frequency_changed", f"频率改为 {payload.frequency}"
+    )
+    return store.get_reminder(user["user_id"], reminder_id)  # type: ignore[return-value]
+
+
+# ---------- 记忆删除 / 回收站 ----------
+# 路由统一：安卓端使用复数 /v1/memories*，后端内部历史上是单数 /v1/memory*。
+# 两套路径指向同一处理函数，OpenAPI 中都会列出；App 只需认准 /v1/memories*。
+
+@app.get("/v1/memories", response_model=list[C.MemoryItemOut])
+@app.get("/v1/memory", response_model=list[C.MemoryItemOut], include_in_schema=False)
+def list_memories(user: dict[str, Any] = Depends(current_user)) -> list[dict[str, Any]]:
+    return store.list_memories(user["user_id"])
+
+
+@app.post("/v1/memories", response_model=C.MemoryItemOut)
+def create_memory(payload: C.MemoryCreateIn, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    text = payload.text.strip()
+    if not text:
+        fail(400, "empty_memory", "请填写记忆内容")
+    item = store.create_diary(
+        user_id=user["user_id"], kind="psychological", origin="user",
+        title=text[:40], body=text, day=_today_of(user), status="confirmed",
+        readonly=False, use_in_chat=False,
+    )
+    return {
+        "kind": "diary", "ref_id": item["id"], "label": item["title"], "detail": item["body"],
+        "source": "本人记录",
+    }
+
+
+@app.delete("/v1/memories", response_model=C.MemoryDeleteOut)
+@app.delete("/v1/memory", response_model=C.MemoryDeleteOut, include_in_schema=False)
+def delete_memory(
+    payload: C.MemoryDeleteIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    check_memory_kind(payload.kind)
+    result = store.delete_memory(
+        user["user_id"], payload.kind, payload.ref_id, payload.label.strip() or payload.ref_id
+    )
+    if not result:
+        fail(404, "not_found", "记忆不存在或已删除")
+    return result
+
+
+@app.get("/v1/memories/recycle")
+@app.get("/v1/memory/recycle", include_in_schema=False)
+def list_recycle(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": store.list_recycle(user["user_id"])}
+
+
+@app.post("/v1/memories/recycle/{recycle_id}/restore", response_model=C.RestoreOut)
+@app.post("/v1/memory/recycle/{recycle_id}/restore", response_model=C.RestoreOut, include_in_schema=False)
+def restore_memory(
+    recycle_id: str, payload: C.RestoreIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    state, item = store.restore_memory(user["user_id"], recycle_id, payload.authorization_id)
+    if state == "not_found":
+        fail(404, "not_found", "回收站条目不存在")
+    messages = {
+        "restored": "已恢复，检索缓存已清空",
+        "authorization_required": "恢复前需重新授予授权",
+        "expired": "已超过 30 天保留期，无法恢复",
+    }
+    result = {
+        "id": recycle_id, "state": state,
+        "message": messages[state],
+        "action": "POST /v1/authorizations" if state == "authorization_required" else None,
+    }
+    return result
+
+
+@app.post("/v1/memories/purge", response_model=C.PurgeOut)
+@app.post("/v1/memory/purge", response_model=C.PurgeOut, include_in_schema=False)
+def purge_memory(user: dict[str, Any] = Depends(current_user)) -> dict[str, int]:
+    return {"purged": store.purge_expired_memory(user["user_id"])}
+
+
+# ---------- 话题候选与示例历史 ----------
+
+@app.post("/v1/topics", response_model=C.TopicItem)
+def add_topic(
+    payload: C.TopicIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    title = payload.title.strip()
+    if not title or not payload.summary.strip():
+        fail(400, "invalid_topic", "话题标题与摘要不能为空")
+    demo = payload.demo or payload.source == "news"
+    if payload.source == "news" and demo and not title.startswith("【示例新闻】"):
+        title = f"【示例新闻】{title}"
+    if not demo and not payload.url:
+        fail(400, "original_link_required", "候选话题必须保留原链接")
+    if payload.source == "github" and payload.url and not payload.url.startswith("https://github.com/"):
+        fail(400, "invalid_original_link", "GitHub 候选必须保留 github.com 原链接")
+    return store.add_topic(
+        payload.id, title, payload.summary, payload.source, payload.source_name,
+        payload.url, payload.published_at, demo,
+    )
+
+
+@app.post("/v1/topics/{topic_id}/not-interested")
+def not_interested_topic(
+    topic_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, str]:
+    store.mark_topic_feedback(user["user_id"], topic_id, "not_interested")
+    return {"topic_id": topic_id, "feedback": "not_interested"}
+
+
+@app.post("/v1/examples/seed", response_model=C.ExampleSeedOut)
+def seed_examples(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """用明确标记的示例历史复核上一月、上一年和年度足迹。"""
+    today = store.user_today(user)
+    first_this_month = today.replace(day=1)
+    previous_month = (first_this_month - timedelta(days=1)).replace(day=15)
+    previous_year = date(today.year - 1, 6, 15)
+    days: list[str] = []
+    for day, title, tag in (
+        (previous_month, "【示例历史】上月读完一本书", "book"),
+        (previous_year, "【示例历史】去年认识一位朋友", "people"),
+    ):
+        day_s = day.isoformat()
+        store.create_diary(
+            user_id=user["user_id"], kind="psychological", origin="user", role=None,
+            title=title, body=f"示例历史条目：{title}（不参与真实统计）",
+            day=day_s, status="confirmed", readonly=False, use_in_chat=False,
+            archive_tag=tag, is_example=True,
+        )
+        days.append(day_s)
+    return {"seeded": len(days), "days": days}

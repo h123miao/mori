@@ -1,0 +1,15 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+.data/
+*.sqlite3*
+*.log
+*.keystore
+*.jks
+/android/.kotlin/
+/android/dist/
+/android/shots/
+*.apk

@@ -1,0 +1,427 @@
+package com.mori.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.mori.app.data.ApiRepository
+import com.mori.app.data.Clock
+import com.mori.app.data.DataSource
+import com.mori.app.data.MemoryItem
+import com.mori.app.data.MoriRepository
+import com.mori.app.data.ServiceResult
+import com.mori.app.data.WearableState
+import com.mori.app.ui.components.DemoBadge
+import com.mori.app.ui.components.SectionTitle
+import com.mori.app.ui.theme.Cream
+import com.mori.app.ui.theme.CreamCard
+import com.mori.app.ui.theme.DeepGreen
+import com.mori.app.ui.theme.Ink
+import com.mori.app.ui.theme.LineColor
+import com.mori.app.ui.theme.MintText
+import com.mori.app.ui.theme.MutedInk
+import com.mori.app.ui.theme.PaleGreen
+import com.mori.app.ui.theme.PaleOrange
+import com.mori.app.ui.theme.WarmOrange
+import kotlinx.coroutines.launch
+
+@Composable
+fun ProfileScreen(
+    accountName: String,
+    accountId: String,
+    repo: MoriRepository,
+    dataSource: DataSource,
+    onOpenReport: (String, String) -> Unit,
+    onOpenSourceSwitch: () -> Unit,
+    onSignOut: () -> Unit,
+    onResetDemo: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Text("我的", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Spacer(Modifier.height(18.dp))
+
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CreamCard)
+            .border(1.dp, LineColor, RoundedCornerShape(16.dp)).padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).clip(CircleShape).background(PaleGreen), contentAlignment = Alignment.Center) {
+                    Text("M", fontSize = 24.sp, color = DeepGreen)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(accountName, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("account_id: $accountId", fontSize = 11.sp, color = MutedInk)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (dataSource == DataSource.API) PaleOrange else PaleGreen)
+                .clickable { onOpenSourceSwitch() }
+                .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text("数据源：${if (dataSource == DataSource.API) "真实服务 8000" else "免后端 Demo"} · 点击切换",
+                    fontSize = 12.sp, color = if (dataSource == DataSource.API) WarmOrange else DeepGreen)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(9.dp)).background(CreamCard)
+                    .border(1.dp, LineColor, RoundedCornerShape(9.dp))
+                    .clickable {
+                        if (dataSource == DataSource.API) onSignOut() else onResetDemo()
+                    }.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    Text(
+                        if (dataSource == DataSource.API) "退出认证（仅清真实会话）" else "重置演示进度",
+                        fontSize = 11.sp, color = MutedInk
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+
+        ServiceStatusCard(repo, dataSource)
+        Spacer(Modifier.height(18.dp))
+
+        SectionTitle("我的报告 · 生理/心理分别可达")
+        Spacer(Modifier.height(12.dp))
+        ReportEntry("本日报告", "12 月 11 日", onOpenReport)
+        ReportEntry("本月报告", "2026 年 12 月", onOpenReport)
+        ReportEntry("年度报告", "2026 年", onOpenReport)
+        Spacer(Modifier.height(18.dp))
+
+        WearableSection(repo, accountId)
+        Spacer(Modifier.height(18.dp))
+
+        MemorySection(repo, accountId)
+        Spacer(Modifier.height(18.dp))
+
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+            .border(1.dp, LineColor, RoundedCornerShape(14.dp)).clickable { }.padding(16.dp)) {
+            Text("数据与隐私", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Ink)
+            Spacer(Modifier.height(4.dp))
+            Text("来源标注 · 独立授权摘要 · 密钥不落地 · 私聊不可转发", fontSize = 11.sp, color = MutedInk)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("正式登录按已确认安排留到软件通过测试后。", fontSize = 11.sp, color = MutedInk)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ServiceStatusCard(repo: MoriRepository, dataSource: DataSource) {
+    var status by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun probe() {
+        checking = true
+        scope.launch {
+            status = when (val r = repo.ping()) {
+                is ServiceResult.Ok -> "可达 · ${if (dataSource == DataSource.API) "GET /health 200" else "本地 Demo"}"
+                is ServiceResult.Err -> "不可达 · ${r.message}"
+            }
+            checking = false
+        }
+    }
+
+    SectionTitle("服务连接 · 只测当前数据源")
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        Text(status ?: "尚未探测", fontSize = 12.sp,
+            color = if (status?.startsWith("不可达") == true) WarmOrange else Ink)
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.clip(RoundedCornerShape(9.dp)).background(PaleGreen)
+            .clickable { probe() }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text(if (checking) "探测中…" else "探测连接", fontSize = 11.sp, color = DeepGreen)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("网络请求在 I/O 线程执行；失败不自动改用演示数据。", fontSize = 10.sp, color = MutedInk)
+    }
+}
+
+@Composable
+private fun ReportEntry(title: String, sub: String, onOpen: (String, String) -> Unit) {
+    val period = when (title) { "本日报告" -> "daily"; "本月报告" -> "monthly"; else -> "yearly" }
+    Column {
+        // 修复：每条周期分别提供生理、心理两个可点入口
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ReportChip(title, sub, "生理", DeepGreen, PaleGreen, Modifier.weight(1f)) { onOpen(period, "physical") }
+            ReportChip(title, sub, "心理", WarmOrange, PaleOrange, Modifier.weight(1f)) { onOpen(period, "psychological") }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun ReportChip(title: String, sub: String, scopeLabel: String, color: Color, bg: Color,
+                       modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).clickable { onClick() }.padding(14.dp)) {
+        Text("$title · $scopeLabel", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Spacer(Modifier.height(4.dp))
+        Text(sub, fontSize = 11.sp, color = MutedInk)
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal = 8.dp, vertical = 3.dp)) {
+            Text("进入$scopeLabel", fontSize = 11.sp, color = color)
+        }
+    }
+}
+
+@Composable
+private fun WearableSection(repo: MoriRepository, accountId: String) {
+    if (repo is ApiRepository) {
+        HealthConnectSteps(repo, accountId)
+        return
+    }
+    var state by remember { mutableStateOf(WearableState()) }
+    val coroutineScope = rememberCoroutineScope()
+    LaunchedEffect(accountId, repo) {
+        when (val r = repo.getWearableState(accountId)) { is ServiceResult.Ok -> state = r.data; else -> {} }
+    }
+    SectionTitle("穿戴数据 · 可追溯")
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        Text("免后端演示 · 使用示例步数",
+            fontSize = 13.sp, color = Ink)
+        Spacer(Modifier.height(4.dp))
+        Text("授权状态：${wearableLabel(state.permissionState)}", fontSize = 12.sp, color = MutedInk)
+        Spacer(Modifier.height(4.dp))
+        Text("来源：${state.sourceName}（${state.source}）· 步数：${state.steps}", fontSize = 12.sp, color = MutedInk)
+        Spacer(Modifier.height(4.dp))
+        Text("最后同步：${state.lastSyncAt ?: "暂无记录"}", fontSize = 12.sp, color = MutedInk)
+        Spacer(Modifier.height(4.dp))
+        Text(state.note, fontSize = 11.sp, color = MintText)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf("granted", "denied", "revoked").forEach { s ->
+                Box(Modifier.clip(RoundedCornerShape(8.dp)).background(PaleGreen)
+                    .clickable {
+                        coroutineScope.launch {
+                            when (val r = repo.setWearablePermission(accountId, s)) { is ServiceResult.Ok -> state = r.data; else -> {} }
+                        }
+                    }.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                    Text(s, fontSize = 11.sp, color = DeepGreen)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("可模拟：权限拒绝 / 撤回 / 重开 / 无数据。真机读步数由项目组最后实测。",
+            fontSize = 10.sp, color = MutedInk)
+    }
+}
+
+@Composable
+private fun HealthConnectSteps(repo: ApiRepository, accountId: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val permission = remember { HealthPermission.getReadPermission(StepsRecord::class) }
+    var availability by remember { mutableStateOf(HealthConnectClient.getSdkStatus(context)) }
+    var permitted by remember(accountId) { mutableStateOf(false) }
+    var message by remember(accountId) { mutableStateOf("") }
+    var detected by remember(accountId) { mutableStateOf("") }
+    var synchronizing by remember(accountId) { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        permitted = permission in granted
+        message = if (permitted) "步数权限已开启" else "尚未授予步数读取权限"
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycle, accountId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
+                availability = HealthConnectClient.getSdkStatus(context)
+                permitted = availability == HealthConnectClient.SDK_AVAILABLE && runCatching {
+                    permission in HealthConnectClient.getOrCreate(context).permissionController.getGrantedPermissions()
+                }.getOrDefault(false)
+                if (!permitted) detected = ""
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    SectionTitle("穿戴数据 · 可追溯")
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        Text(when (availability) {
+            HealthConnectClient.SDK_AVAILABLE -> if (permitted) "Health Connect 步数权限已授予" else "需要授权才能读取当天步数"
+            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "请安装或更新 Health Connect"
+            else -> "此设备当前无法使用 Health Connect"
+        }, fontSize = 13.sp, color = Ink)
+        if (availability == HealthConnectClient.SDK_AVAILABLE) {
+            Spacer(Modifier.height(8.dp))
+            if (!permitted) androidx.compose.material3.TextButton(onClick = { launcher.launch(setOf(permission)) }) {
+                Text("授权读取步数")
+            } else androidx.compose.material3.TextButton(enabled = !synchronizing, onClick = {
+                synchronizing = true
+                scope.launch {
+                    try {
+                        val client = HealthConnectClient.getOrCreate(context)
+                        if (permission !in client.permissionController.getGrantedPermissions()) {
+                            permitted = false
+                            detected = ""
+                            message = "步数权限已撤回"
+                            return@launch
+                        }
+                        val day = java.time.LocalDate.parse(Clock.today())
+                        val zone = java.time.ZoneId.of("Asia/Shanghai")
+                        val start = day.atStartOfDay(zone).toInstant()
+                        val result = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL),
+                            TimeRangeFilter.between(start, java.time.Instant.now())))
+                        val count = result[StepsRecord.COUNT_TOTAL]
+                        if (count == null) {
+                            detected = ""
+                            message = "Health Connect 暂无当天步数"
+                        } else {
+                            val packages = result.dataOrigins.map { it.packageName }.sorted().joinToString("、")
+                            val source = if (packages.isBlank()) "Health Connect" else "Health Connect（$packages）".take(160)
+                            detected = "$day · $count 步 · $source"
+                            message = when (val saved = repo.importSteps(day.toString(), count, source)) {
+                                is ServiceResult.Ok -> saved.data
+                                is ServiceResult.Err -> "读取成功，同步失败：${saved.message}"
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: SecurityException) { permitted = false; detected = ""; message = "步数权限不可用" }
+                    catch (_: Exception) { message = "读取步数失败，请打开 Health Connect 后重试" }
+                    finally { synchronizing = false }
+                }
+            }) { Text(if (synchronizing) "正在读取和同步" else "读取并同步到当前账号") }
+        }
+        if (detected.isNotBlank()) Text(detected, fontSize = 12.sp, color = MutedInk)
+        if (message.isNotBlank()) Text(message, fontSize = 12.sp, color = MutedInk)
+    }
+}
+
+@Composable
+private fun MemorySection(repo: MoriRepository, accountId: String) {
+    var items by remember { mutableStateOf<List<MemoryItem>>(emptyList()) }
+    var showTrash by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    fun applyMemoryResult(result: ServiceResult<List<MemoryItem>>) {
+        when (result) {
+            is ServiceResult.Ok -> { items = result.data; error = null }
+            is ServiceResult.Err -> error = result.message
+        }
+    }
+
+    suspend fun refresh() {
+        applyMemoryResult(repo.getMemories(accountId))
+    }
+    LaunchedEffect(accountId, repo) { items = emptyList(); refresh() }
+
+    SectionTitle("个人记忆 · 来源 / 删除 / 30 天回收站")
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        val active = items.filter { it.deletedAt == null }
+        error?.let { Text(it, fontSize = 12.sp, color = WarmOrange) }
+        active.forEach { m ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(m.content, fontSize = 13.sp, color = Ink)
+                    val sourceLabel = listOf(m.source, m.createdAt.take(10)).filter { it.isNotBlank() }
+                    Text("来源：${sourceLabel.joinToString(" · ")}", fontSize = 10.sp, color = MutedInk)
+                }
+                Text("删除", fontSize = 11.sp, color = WarmOrange, modifier = Modifier.clickable(enabled = !busy) {
+                    busy = true
+                    coroutineScope.launch {
+                        try { applyMemoryResult(repo.deleteMemory(accountId, m.id, m.kind, m.content)) }
+                        finally { busy = false }
+                    }
+                })
+            }
+        }
+        if (active.isEmpty() && error == null) Text("暂无记忆", fontSize = 12.sp, color = MutedInk)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(value = text, onValueChange = { text = it },
+            label = { Text("添加一条记忆") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(DeepGreen)
+                .clickable(enabled = !busy && text.isNotBlank()) {
+                    busy = true
+                    coroutineScope.launch {
+                        try {
+                            val result = repo.addMemory(accountId, text, "self_report")
+                            applyMemoryResult(result)
+                            if (result is ServiceResult.Ok) text = ""
+                        } finally { busy = false }
+                    }
+                }.padding(horizontal = 14.dp, vertical = 8.dp)) { Text("保存（来源 self_report）", fontSize = 11.sp, color = Color.White) }
+            Box(Modifier.clip(RoundedCornerShape(8.dp)).background(PaleGreen)
+                .clickable { showTrash = !showTrash }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Text("回收站（${items.count { it.deletedAt != null }}）", fontSize = 11.sp, color = DeepGreen)
+            }
+        }
+        if (showTrash) {
+            Spacer(Modifier.height(10.dp))
+            Text("30 天内可恢复：", fontSize = 11.sp, color = MintText)
+            items.filter { it.deletedAt != null }.forEach { m ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(m.content, fontSize = 12.sp, color = MutedInk, modifier = Modifier.weight(1f))
+                    Text("恢复", fontSize = 11.sp, color = DeepGreen, modifier = Modifier.clickable(enabled = !busy) {
+                        busy = true
+                        coroutineScope.launch {
+                            try { applyMemoryResult(repo.restoreMemory(accountId, m.id)) }
+                            finally { busy = false }
+                        }
+                    })
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("删除后从下一轮对话立即消失；共享仅来自独立授权的摘要。", fontSize = 10.sp, color = MutedInk)
+    }
+}
+
+private fun wearableLabel(state: String): String = when (state) {
+    "granted" -> "已授权（granted）"
+    "denied" -> "已拒绝（denied），可再次申请"
+    "revoked" -> "已撤回（revoked），需重新申请"
+    else -> "未申请（not_requested）"
+}

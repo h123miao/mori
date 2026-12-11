@@ -1,0 +1,276 @@
+"""模型服务调用与无模型时的可演示替代实现。
+
+默认不发网络请求：MORI_COMPANION_URL 未配置时完全使用本地 mock。
+配置后调用内网 8001 的 /internal/v1/*；连接失败时降级为 mock 并在响应里说明原因。
+密钥只从进程内存读取后随请求发给模型服务，不写日志、不写返回值。
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import httpx
+
+def _mock_mood(text: str) -> str:
+    """mock 的虚构角色动画标签：neutral / happy / angry，不代表对用户的情绪判断。"""
+    if any(word in text for word in ("生气", "愤怒", "烦", "焦虑")):
+        return "angry"
+    if any(word in text for word in ("完成", "开心", "高兴", "谢谢", "不错")):
+        return "happy"
+    return "neutral"
+
+
+DEFAULT_TOPIC_TEXT = {
+    "wellbeing": "我们先聊聊今天身体的感觉吧，不必回答不想回答的问题。",
+    "news": "我从今天的公开话题里挑一条，我们一起看看它和你的兴趣有什么关系。",
+    "fiction": "那我们从虚构故事开始：两位搭子会怎样描写今天？",
+}
+
+
+def _url() -> str | None:
+    return (os.getenv("MORI_COMPANION_URL") or "").strip().rstrip("/") or None
+
+
+def _timeout() -> float:
+    try:
+        return float(os.getenv("MORI_COMPANION_TIMEOUT", "55"))
+    except ValueError:
+        return 55.0
+
+
+def _post(path: str, payload: dict[str, Any]) -> httpx.Response:
+    base = _url()
+    if not base:
+        raise RuntimeError("companion url not configured")
+    return httpx.post(f"{base}{path}", json=payload, timeout=_timeout())
+
+
+def mock_turn(payload: dict[str, Any]) -> dict[str, Any]:
+    """本地确定性 mock，不需要任何模型或密钥。"""
+    mode = payload.get("mode", "physical")
+    personas = payload.get("personas") or []
+    names = {p.get("role"): p.get("name", "搭子") for p in personas}
+    text = (payload.get("text") or "").strip()
+    topic = payload.get("topic")
+    topic_candidates = payload.get("context", {}).get("topic_candidates") or []
+    topic_title = next((t.get("title") for t in topic_candidates if t.get("id") == f"topic_demo_{topic}"), None)
+    has_image = bool(payload.get("image_base64"))
+    has_audio = bool(payload.get("audio_base64"))
+
+    messages: list[dict[str, Any]] = []
+    if mode == "watch":
+        subject = topic_title or topic or "今天的身心近况"
+        messages.append({
+            "speaker": "physical",
+            "text": f"[{subject}] {DEFAULT_TOPIC_TEXT.get(topic, DEFAULT_TOPIC_TEXT['wellbeing'])} 我先说一句，{names.get('physical', '阿衡')} 在听。",
+            "mood": "neutral",
+        })
+        messages.append({
+            "speaker": "psychological",
+            "text": f"接着 {names.get('psychological', '小栖')} 的角度：如果愿意，可以用一句话说说你现在注意到的事情。",
+            "mood": "happy",
+        })
+    elif mode == "group":
+        messages.append({
+            "speaker": "physical",
+            "text": f"{names.get('physical', '阿衡')}：我这边先确认，身体感受不需要精确，描述一下就好。",
+            "mood": "neutral",
+        })
+        messages.append({
+            "speaker": "psychological",
+            "text": f"{names.get('psychological', '小栖')}：我记下你刚才说的：{(text or ('发来一张图片' if has_image else '今天先打个招呼'))[:60]}",
+            "mood": _mock_mood(text),
+        })
+    else:
+        name = names.get(mode, "阿衡" if mode == "physical" else "小栖")
+        if has_audio and not text:
+            reply = (
+                f"{name}：录音这一轮我收到了（音频交给模型侧估算，业务层不保存原始音频）。"
+                "你可以再说一句想聊的内容。"
+            )
+        elif has_image and not text:
+            reply = f"{name}：图片这一轮我看过了（仅本次处理，不会长期保存）。你可以补充一句想聊的内容。"
+        elif text:
+            reply = f"{name}：我听到你说「{text[:80]}」。不用急着给结论，我们先把它放轻一点。"
+        else:
+            reply = f"{name}：我在。今天想从哪里开始？"
+        messages.append({"speaker": mode, "text": reply, "mood": _mock_mood(text)})
+
+    diary_suggestions: list[dict[str, Any]] = []
+    if mode in ("physical", "group", "watch"):
+        diary_suggestions.append({
+            "kind": "physical",
+            "title": "今日身体观察",
+            "body": (text or "本轮以图片或主题开始，身体感受待补充。")[:300],
+        })
+    if mode in ("psychological", "group", "watch"):
+        diary_suggestions.append({
+            "kind": "psychological",
+            "title": "今日心情记录",
+            "body": (text or "本轮未写正文，情绪变化待补充。")[:300],
+        })
+    if mode in ("group", "watch"):
+        # 角色自己的 AI 日记：只读，永不进入任何模型上下文。
+        diary_suggestions.append({
+            "kind": "ai",
+            "role": None,
+            "title": "角色 AI 日记（只读）",
+            "body": "两位搭子对本轮对话的角色侧记录，仅供展示，不参与统计或共享。",
+        })
+
+    goal_suggestions: list[dict[str, Any]] = []
+    if mode in ("physical", "group"):
+        goal_suggestions.append({
+            "scope": "physical", "horizon": "short",
+            "title": "晚饭后散步 20 分钟", "due_date": None,
+        })
+    if mode in ("psychological", "group"):
+        goal_suggestions.append({
+            "scope": "psychological", "horizon": "short",
+            "title": "写下三件今天让我安心的小事", "due_date": None,
+        })
+
+    return {
+        "messages": messages,
+        "diary_suggestions": diary_suggestions,
+        "goal_suggestions": goal_suggestions,
+        "mode_used": "mock",
+    }
+
+
+def mock_book(payload: dict[str, Any]) -> dict[str, Any]:
+    role = payload.get("role", "physical")
+    name = payload.get("name", "搭子")
+    max_age = int(payload.get("max_age", 18))
+    # 项目书：从 1 岁到设定年龄的完整人生年表。
+    ages = list(range(1, max_age + 1))
+    chapters = []
+    for age in ages:
+        chapters.append({
+            "age": age,
+            "title": f"{age}岁：和{name}一起记住的一天",
+            "summary": "演示年表：只在角色故事中使用，不引用任何真实个人信息。",
+        })
+    return {"role": role, "status": "ready", "chapters": chapters, "mode_used": "mock"}
+
+
+def mock_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    kind = payload.get("kind", "diary")
+    facts = payload.get("facts") or []
+    notes = payload.get("notes") or []
+    parts = [str(f.get("label", "")) for f in facts if isinstance(f, dict)]
+    parts.extend(str(n) for n in notes)
+    joined = "、".join(p for p in parts if p)[:200] or "暂无记录"
+    return {
+        "title": f"{kind} 摘要（mock）",
+        "body": f"只根据本次输入总结：{joined}。",
+        "mode_used": "mock",
+    }
+
+
+def mock_model_test(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "role": payload.get("role", "physical"),
+        "model_status": "ok",
+        "message": "mock 探针成功，未发送任何个人信息。",
+        "mode_used": "mock",
+    }
+
+
+def turn(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return mock_turn(payload)
+    context = payload.get("context", {})
+    memories = context.get("approved_memory", [])
+    model_context = {
+        **context,
+        "approved_memory": [
+            item["body"][:300] if isinstance(item, dict) else item[:300]
+            for item in memories[:50]
+        ],
+    }
+    try:
+        response = _post("/internal/v1/turn", {**payload, "context": model_context})
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:  # 网络错误、非 2xx、坏 JSON 一律降级
+        result = mock_turn(payload)
+        result["notice"] = f"上游模型服务不可用，已降级为 mock（{type(exc).__name__}）。"
+        return result
+
+
+def book(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return mock_book(payload)
+    try:
+        response = _post("/internal/v1/book", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        result = mock_book(payload)
+        result["notice"] = f"上游模型服务不可用，已降级为 mock（{type(exc).__name__}）。"
+        return result
+
+
+def summary(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return mock_summary(payload)
+    try:
+        response = _post("/internal/v1/summary", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception:
+        return mock_summary(payload)
+
+
+def model_test(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return mock_model_test(payload)
+    if not payload.get("provider_config"):
+        payload = {**payload, "provider_config": {"provider_id": "mock", "model": "mock"}}
+    try:
+        response = _post("/internal/v1/model/test", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        return {
+            "role": payload.get("role", "physical"),
+            "model_status": "offline",
+            "message": f"上游未连或返回错误（{type(exc).__name__}），未发送个人信息；当前可继续使用 mock。",
+            "mode_used": "mock",
+        }
+
+
+def peer_version() -> str | None:
+    base_url = _url()
+    if not base_url:
+        return None
+    try:
+        with httpx.Client(timeout=_timeout(), trust_env=False) as client:
+            response = client.get(f"{base_url}/internal/v1/version")
+            if response.status_code == 404:
+                response = client.get(f"{base_url}/version")
+            response.raise_for_status()
+            return str(response.json().get("version") or "") or None
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def transcribe(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return {"text": "【示例转写】我想记录刚才的感受。", "mode_used": "mock", "draft": True}
+    response = _post("/internal/v1/transcribe", payload)
+    response.raise_for_status()
+    data = response.json()
+    if data.get("mode_used") == "mock":
+        data["text"] = "【示例转写】" + (data.get("text") or "我想记录刚才的感受。")
+    return data

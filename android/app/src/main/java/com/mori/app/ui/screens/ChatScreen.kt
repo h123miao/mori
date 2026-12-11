@@ -1,0 +1,705 @@
+package com.mori.app.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mori.app.data.Message
+import com.mori.app.data.MoriRepository
+import com.mori.app.data.PhotoDraft
+import com.mori.app.data.ChatImage
+import com.mori.app.data.ServiceResult
+import com.mori.app.data.VoiceState
+import com.mori.app.ui.components.BackTopBar
+import com.mori.app.ui.components.DemoBadge
+import com.mori.app.ui.media.VoiceRecorder
+import com.mori.app.ui.theme.Cream
+import com.mori.app.ui.theme.CreamCard
+import com.mori.app.ui.theme.DeepGreen
+import com.mori.app.ui.theme.Ink
+import com.mori.app.ui.theme.LineColor
+import com.mori.app.ui.theme.MintText
+import com.mori.app.ui.theme.MutedInk
+import com.mori.app.ui.theme.PaleGreen
+import com.mori.app.ui.theme.PaleOrange
+import com.mori.app.ui.theme.WarmOrange
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.io.File
+
+/**
+ * 会话界面。
+ * P0 隔离：显式传 accountId，消息只来自 repo.getChat(accountId, mode) 的独立桶。
+ * 第二轮：录音→转写确认→发送，回复用系统 TTS 播报；失败保留原文与录音以便重试。
+ */
+@Composable
+fun ChatScreen(
+    repo: MoriRepository,
+    accountId: String,
+    mode: String,
+    onBack: () -> Unit,
+    onConfirmTask: (String) -> Unit,
+    onStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var messages by remember { mutableStateOf<List<Message>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var sending by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var voice by remember { mutableStateOf(VoiceState()) }
+    var photo by remember { mutableStateOf(PhotoDraft()) }
+    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var shareSummary by remember { mutableStateOf<String?>(null) }
+    var shareWearable by remember(accountId, mode) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    val isPrivate = mode == "physical" || mode == "psychological"
+    val title = when (mode) {
+        "physical" -> "生理私聊 · 阿衡"
+        "psychological" -> "心理私聊 · 小栖"
+        "group" -> "三人群聊"
+        else -> "看搭子聊天"
+    }
+
+    var speechReady by remember { mutableStateOf(false) }
+    var utteranceId by remember { mutableStateOf<String?>(null) }
+    val tts = remember {
+        TextToSpeech(context) { status -> scope.launch { speechReady = status == TextToSpeech.SUCCESS } }
+    }
+    DisposableEffect(tts) {
+        fun finish(id: String?, failed: Boolean) {
+            scope.launch {
+                if (id != utteranceId) return@launch
+                utteranceId = null
+                voice = voice.copy(replyPlaying = false)
+                onStatus(if (failed) "播报失败，请检查系统语音设置" else "播报完成")
+            }
+        }
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {
+                scope.launch { if (id == utteranceId) onStatus("正在播报回复") }
+            }
+            override fun onDone(id: String?) = finish(id, false)
+            @Deprecated("Android TTS legacy callback")
+            override fun onError(id: String?) = finish(id, true)
+            override fun onError(id: String?, errorCode: Int) = finish(id, true)
+        })
+        onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
+    }
+
+    val recorder = remember { VoiceRecorder(context) }
+    DisposableEffect(Unit) { onDispose { recorder.cancel() } }
+
+    // 每次进入用 accountId + mode 重新取独立桶
+    LaunchedEffect(accountId, mode, repo) {
+        loading = true
+        when (val r = repo.getChat(accountId, mode)) {
+            is ServiceResult.Ok -> { messages = r.data; error = null }
+            is ServiceResult.Err -> error = "会话加载失败：${r.message}"
+        }
+        loading = false
+    }
+
+    suspend fun dispatch(text: String, image: ChatImage? = null): Boolean {
+        if (text.isBlank() || sending) return false
+        sending = true
+        val before = messages
+        // 乐观更新：只追加到当前会话的本地视图
+        messages = messages + Message(
+            "local-${System.currentTimeMillis()}", "user", text, "刚刚",
+            conversationKey = "$accountId|$mode"
+        )
+        val result = repo.sendTurn(accountId, mode, text, null, image, shareWearable = shareWearable)
+        when (val r = result) {
+            is ServiceResult.Ok -> {
+                messages = r.data
+                error = null
+                shareWearable = false
+                r.notice?.let(onStatus)
+            }
+            is ServiceResult.Err -> {
+                messages = before           // 失败回滚，不留下未送达的气泡
+                if (image == null) input = text
+                error = "发送失败：${r.message}"
+                onStatus("发送失败：${r.message}")
+            }
+        }
+        sending = false
+        return result is ServiceResult.Ok
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        voice = if (granted) {
+            voice.copy(permissionState = "granted", error = null)
+        } else {
+            voice.copy(permissionState = "denied", recording = false,
+                error = "麦克风权限被拒绝，可在系统设置开启后重试")
+        }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) photo = photo.copy(uri = uri.toString(), ready = false)
+    }
+
+    LaunchedEffect(photo.uri) {
+        photoBitmap = if (photo.uri.isBlank()) null else withContext(Dispatchers.IO) {
+            loadScaledBitmap(context, Uri.parse(photo.uri))
+        }
+    }
+
+    fun startRecording() {
+        val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            voice = voice.copy(permissionState = "denied", error = null)
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        recorder.start()
+            .onSuccess {
+                voice.lastAudioPath?.let { File(it).delete() }
+                voice = voice.copy(recording = true, permissionState = "granted",
+                    transcript = "", error = null, transcribing = false, lastAudioPath = null)
+                onStatus("开始录音（真实麦克风）")
+            }
+            .onFailure { e ->
+                voice = voice.copy(recording = false, error = "无法开始录音：${e.javaClass.simpleName}")
+            }
+    }
+
+    fun stopAndTranscribe() {
+        val file = recorder.stop()
+        if (file == null) {
+            voice = voice.copy(recording = false, error = "录音过短或失败，请重试")
+            return
+        }
+        voice = voice.copy(recording = false, transcribing = true, lastAudioPath = file.absolutePath, error = null)
+        scope.launch {
+            when (val r = repo.transcribeVoice(file.absolutePath)) {
+                is ServiceResult.Ok -> {
+                    voice = voice.copy(transcribing = false, transcript = r.data, error = null)
+                    onStatus("转写完成，请确认后发送")
+                }
+                is ServiceResult.Err -> voice = voice.copy(
+                    transcribing = false, transcript = "",
+                    error = "转写失败：${r.message}（录音已保留，可重试）"
+                )
+            }
+        }
+    }
+
+    fun retryTranscribe() {
+        val path = voice.lastAudioPath ?: return
+        voice = voice.copy(transcribing = true, error = null)
+        scope.launch {
+            when (val r = repo.transcribeVoice(path)) {
+                is ServiceResult.Ok -> voice = voice.copy(transcribing = false, transcript = r.data, error = null)
+                is ServiceResult.Err -> voice = voice.copy(transcribing = false, error = "转写失败：${r.message}")
+            }
+        }
+    }
+
+    fun speakReply() {
+        if (voice.replyPlaying) {
+            utteranceId = null
+            tts.stop()
+            voice = voice.copy(replyPlaying = false)
+            return
+        }
+        if (!speechReady || tts.setLanguage(Locale.SIMPLIFIED_CHINESE) < TextToSpeech.LANG_AVAILABLE) {
+            onStatus("普通话播报引擎不可用，请检查系统文字转语音设置")
+            return
+        }
+        val reply = messages.lastOrNull { it.speaker != "user" } ?: return
+        val id = "mori-${System.currentTimeMillis()}"
+        utteranceId = id
+        if (tts.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+            voice = voice.copy(replyPlaying = true)
+        } else {
+            utteranceId = null
+            onStatus("回复播报未能启动")
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            BackTopBar(
+                title,
+                "${if (repo.usesDemoData) "演示会话" else "真实服务"} · ${accountId.take(12)} · 角色虚构",
+                onBack
+            )
+        },
+        containerColor = Cream
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+            if (mode == "watch") WatchControls(repo, accountId, onStatus) { topic, summary ->
+                if (!loading && !sending) {
+                    sending = true
+                    try {
+                        when (val result = repo.sendTurn(accountId, "watch", null, topic, shareSummary = summary != null)) {
+                            is ServiceResult.Ok -> { messages = result.data; shareSummary = summary; error = null }
+                            is ServiceResult.Err -> error = "对话生成失败：${result.message}"
+                        }
+                    } finally { sending = false }
+                }
+            }
+
+            error?.let {
+                Box(Modifier.fillMaxWidth().background(WarmOrange.copy(alpha = 0.18f)).padding(12.dp)) {
+                    Column {
+                        Text("服务状态：$it", fontSize = 12.sp, color = WarmOrange)
+                        Text("可重试；不会自动改用演示数据顶替。", fontSize = 10.sp, color = MutedInk)
+                    }
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    DemoBadge(
+                        if (repo.usesDemoData) "示例数据 · 仅本会话可见"
+                        else "真实服务 · Bearer 认证 · 仅本会话"
+                    )
+                }
+                if (loading) item {
+                    Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), color = DeepGreen, strokeWidth = 2.dp)
+                    }
+                }
+                items(messages) { msg -> MessageBubble(msg) }
+                if (sending) item {
+                    Text("发送中…", fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 6.dp))
+                }
+                if (mode == "physical") item { ReminderCard(onConfirmTask) }
+                if (mode == "physical") item {
+                    PhotoComposer(
+                        photo = photo,
+                        bitmap = photoBitmap,
+                        onPick = {
+                            pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onPortionChange = { photo = photo.copy(portion = it, ready = it.isNotBlank()) },
+                        onSend = {
+                            val bitmap = photoBitmap
+                            val portion = photo.portion
+                            if (bitmap == null) error = "无法读取照片，请重新选择"
+                            else scope.launch {
+                                val image = withContext(Dispatchers.IO) {
+                                    val bytes = java.io.ByteArrayOutputStream().use { stream ->
+                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                                        stream.toByteArray()
+                                    }
+                                    bytes.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 }?.let {
+                                        ChatImage(android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP), "image/jpeg")
+                                    }
+                                }
+                                if (image == null) error = "照片无法压缩，请重新选择"
+                                else if (dispatch("请参考饮食照片。份量：$portion", image)) {
+                                    photo = PhotoDraft()
+                                    photoBitmap = null
+                                }
+                            }
+                        }
+                    )
+                }
+                if (mode == "watch" && shareSummary != null) {
+                    item {
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(PaleGreen).padding(14.dp)) {
+                            Text("授权共享摘要", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = DeepGreen)
+                            Spacer(Modifier.height(6.dp))
+                            Text(shareSummary!!, fontSize = 13.sp, color = Ink)
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+            }
+
+            if (mode != "watch") {
+                if (mode == "physical" && !repo.usesDemoData) {
+                    androidx.compose.material3.FilterChip(
+                        selected = shareWearable, onClick = { shareWearable = !shareWearable },
+                        enabled = !sending, label = { Text("本轮引用已同步步数") },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
+                VoiceAndInputBar(
+                    input = input,
+                    onInputChange = { input = it },
+                    voice = voice,
+                    sending = sending,
+                    onMic = {
+                        when {
+                            voice.recording -> stopAndTranscribe()
+                            voice.transcribing -> onStatus("正在转写…")
+                            else -> startRecording()
+                        }
+                    },
+                    onRetryTranscribe = { retryTranscribe() },
+                    onSend = {
+                        val text = input.trim()
+                        if (text.isNotEmpty()) {
+                            input = ""
+                            scope.launch { dispatch(text) }
+                        }
+                    },
+                    onTranscriptConfirm = { text ->
+                        scope.launch {
+                            if (dispatch(text.trim())) {
+                                voice.lastAudioPath?.let { File(it).delete() }
+                                voice = voice.copy(transcript = "", lastAudioPath = null, error = null)
+                            }
+                        }
+                    },
+                    onTranscriptChange = { voice = voice.copy(transcript = it) },
+                    onDiscardTranscript = {
+                        voice.lastAudioPath?.let { File(it).delete() }
+                        voice = voice.copy(transcript = "", lastAudioPath = null, error = null)
+                        startRecording()
+                    },
+                    onSpeakReply = { speakReply() },
+                    hasReply = messages.any { it.speaker != "user" }
+                )
+            } else {
+                Text("旁观窗口只显示两位搭子的气泡，可暂停或换主题；摘要来自独立授权。",
+                    fontSize = 11.sp, color = MutedInk, modifier = Modifier.fillMaxWidth().padding(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchControls(repo: MoriRepository, accountId: String, onStatus: (String) -> Unit,
+                          onTurn: suspend (String, String?) -> Unit) {
+    val coroutineScope = rememberCoroutineScope()
+    var paused by remember { mutableStateOf(false) }
+    var topic by remember { mutableStateOf("wellbeing") }
+    var working by remember { mutableStateOf(false) }
+    LaunchedEffect(accountId, repo) {
+        paused = repo.isWatchPaused(accountId)
+        topic = repo.getWatchTopic(accountId)
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(if (paused) WarmOrange else DeepGreen)
+            .clickable(enabled = !working) {
+                coroutineScope.launch {
+                    working = true
+                    try {
+                        when (val result = repo.setWatchPaused(accountId, !paused)) {
+                            is ServiceResult.Ok -> { paused = result.data; if (!paused) onTurn(topic, null) }
+                            is ServiceResult.Err -> onStatus(result.message)
+                        }
+                    } finally { working = false }
+                }
+            }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text(if (paused) "继续" else "暂停", fontSize = 12.sp, color = Color.White)
+        }
+        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(PaleGreen)
+            .clickable(enabled = !working && !paused) {
+                coroutineScope.launch {
+                    val next = when (topic) { "wellbeing" -> "news"; "news" -> "fiction"; else -> "wellbeing" }
+                    working = true
+                    try {
+                        repo.setWatchTopic(accountId, next); topic = next
+                        onTurn(next, null)
+                    } finally { working = false }
+                }
+            }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text("换主题：$topic", fontSize = 12.sp, color = DeepGreen)
+        }
+        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(CreamCard)
+            .border(1.dp, LineColor, RoundedCornerShape(10.dp))
+            .clickable(enabled = !working && !paused) {
+                coroutineScope.launch {
+                    when (val r = repo.shareWatchSummary(accountId)) {
+                        is ServiceResult.Ok -> if (r.data.isBlank()) onStatus("暂无授权给旁观会话的摘要")
+                            else onTurn(topic, r.data)
+                        is ServiceResult.Err -> onStatus("摘要失败：${r.message}")
+                    }
+                }
+            }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text("分享摘要", fontSize = 12.sp, color = MutedInk)
+        }
+    }
+    Text("生成一轮对话", fontSize = 12.sp, color = DeepGreen,
+        modifier = Modifier.padding(start = 16.dp).clickable(enabled = !working && !paused) {
+            working = true
+            coroutineScope.launch {
+                try { onTurn(topic, null) } finally { working = false }
+            }
+        }.padding(horizontal = 8.dp, vertical = 7.dp))
+}
+
+@Composable
+private fun MessageBubble(msg: Message) {
+    val isUser = msg.speaker == "user"
+    val bubbleColor = when (msg.speaker) { "user" -> DeepGreen; "physical" -> PaleGreen; else -> PaleOrange }
+    val textColor = if (isUser) Color.White else Ink
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
+        Column {
+            Text(if (isUser) "我" else if (msg.speaker == "physical") "阿衡" else "小栖",
+                fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 4.dp, bottom = 3.dp))
+            Box(Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(14.dp))
+                .background(bubbleColor).padding(12.dp)) {
+                Text(msg.text, fontSize = 14.sp, color = textColor)
+            }
+            // 私聊不提供转发入口；只有旁观摘要走独立授权
+        }
+    }
+}
+
+@Composable
+private fun ReminderCard(onConfirmTask: (String) -> Unit) {
+    var showBasis by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).clip(CircleShape).background(PaleGreen), contentAlignment = Alignment.Center) {
+                Text("↩", color = DeepGreen, fontSize = 16.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text("晚饭后的散步完成了吗？", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(DeepGreen)
+                .clickable { onConfirmTask("t-walk-01") }.padding(horizontal = 18.dp, vertical = 9.dp)) {
+                Text("✓ 已完成", fontSize = 12.sp, color = Color.White)
+            }
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(CreamCard)
+                .border(1.dp, LineColor, RoundedCornerShape(10.dp))
+                .clickable { }.padding(horizontal = 18.dp, vertical = 9.dp)) {
+                Text("今天没做", fontSize = 12.sp, color = MutedInk)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("点看依据", fontSize = 11.sp, color = MintText,
+            modifier = Modifier.clickable { showBasis = !showBasis })
+        if (showBasis) {
+            Spacer(Modifier.height(6.dp))
+            Text("来源：手表记录 24 分钟步行 + 与阿衡的聊天；任务 ID t-walk-01。确认只记一次，次日回顾出现一次。",
+                fontSize = 11.sp, color = MutedInk)
+        }
+    }
+}
+
+@Composable
+private fun PhotoComposer(
+    photo: PhotoDraft,
+    bitmap: Bitmap?,
+    onPick: () -> Unit,
+    onPortionChange: (String) -> Unit,
+    onSend: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+        Text("饮食照片", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Spacer(Modifier.height(8.dp))
+        Text(if (photo.uri.isBlank()) "📷 从相册选择照片" else "重新选择照片", fontSize = 12.sp, color = DeepGreen,
+            modifier = Modifier.clickable { onPick() })
+        if (photo.uri.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            if (bitmap != null) {
+                Image(bitmap = bitmap.asImageBitmap(), contentDescription = "饮食照片预览",
+                    modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Crop)
+            } else {
+                Box(Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(10.dp)).background(PaleGreen),
+                    contentAlignment = Alignment.Center) { Text("正在读取照片…", fontSize = 12.sp, color = DeepGreen) }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = photo.portion, onValueChange = onPortionChange,
+                label = { Text("补份量（如：一碗米饭 / 200g）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (photo.ready) DeepGreen else LineColor)
+                .clickable(enabled = photo.ready) { onSend() }
+                .padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("确认份量后发送", fontSize = 12.sp, color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAndInputBar(
+    input: String,
+    onInputChange: (String) -> Unit,
+    voice: VoiceState,
+    sending: Boolean,
+    onMic: () -> Unit,
+    onRetryTranscribe: () -> Unit,
+    onSend: () -> Unit,
+    onTranscriptConfirm: (String) -> Unit,
+    onTranscriptChange: (String) -> Unit,
+    onDiscardTranscript: () -> Unit,
+    onSpeakReply: () -> Unit,
+    hasReply: Boolean
+) {
+    Column(Modifier.fillMaxWidth().background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp)) {
+
+        val hasDraft = voice.lastAudioPath != null && voice.error == null &&
+            !voice.recording && !voice.transcribing
+        if (voice.recording || voice.transcribing || hasDraft || voice.error != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        voice.recording -> "● 录制中…点击停止"
+                        voice.transcribing -> "转写中…"
+                        else -> "听写结果："
+                    },
+                    fontSize = 12.sp, color = WarmOrange
+                )
+            }
+            if (hasDraft) {
+                OutlinedTextField(
+                    value = voice.transcript, onValueChange = onTranscriptChange,
+                    label = { Text("转写草稿") }, modifier = Modifier.fillMaxWidth(),
+                    enabled = !sending, maxLines = 3,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(DeepGreen)
+                        .clickable(enabled = !sending && voice.transcript.isNotBlank()) {
+                            onTranscriptConfirm(voice.transcript)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)) {
+                        Text("确认发送", fontSize = 12.sp, color = Color.White)
+                    }
+                    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(PaleGreen)
+                        .clickable(enabled = !sending) { onDiscardTranscript() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)) {
+                        Text("重新录制", fontSize = 12.sp, color = DeepGreen)
+                    }
+                }
+            }
+            voice.error?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, fontSize = 11.sp, color = WarmOrange)
+                if (voice.lastAudioPath != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("重试转写", fontSize = 11.sp, color = DeepGreen,
+                        modifier = Modifier.clickable { onRetryTranscribe() })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onMic) {
+                if (voice.transcribing) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = DeepGreen, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Mic, contentDescription = "语音",
+                        tint = if (voice.recording) WarmOrange else MutedInk)
+                }
+            }
+            OutlinedTextField(
+                value = input, onValueChange = onInputChange,
+                modifier = Modifier.weight(1f).height(52.dp),
+                placeholder = { Text("说点什么…", fontSize = 13.sp) },
+                shape = RoundedCornerShape(14.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            IconButton(onClick = onSend, enabled = !sending) {
+                Icon(Icons.Default.Send, contentDescription = "发送",
+                    tint = if (sending) MutedInk else DeepGreen)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("语音先转写供你确认；失败保留录音与原文，可重试。", fontSize = 10.sp, color = MutedInk)
+            if (hasReply) {
+                Text(if (voice.replyPlaying) "停止播报" else "▶ 播放回复", fontSize = 10.sp, color = DeepGreen,
+                    modifier = Modifier.clickable { onSpeakReply() })
+            }
+        }
+    }
+}
+
+/** 从 content:// 读取并按需降采样，避免大图 OOM；在 I/O 线程调用。 */
+private fun loadScaledBitmap(context: android.content.Context, uri: Uri): Bitmap? = try {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+    if (longestSide <= 0) {
+        null
+    } else {
+        var sample = 1
+        while (longestSide / sample > 768) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    }
+} catch (_: Exception) {
+    null
+}

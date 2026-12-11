@@ -1,0 +1,639 @@
+package com.mori.app.data
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 连业务服务（默认 http://10.0.2.2:8000，仅 debug 明文 HTTP）。
+ *
+ * 第二轮 P0 修复：**所有网络 I/O 一律在 ioDispatcher 上执行**。
+ * - `request()` 只能被 `blockingRequest()` 调用，后者经由 `runInterruptible(ioDispatcher)` 进入，
+ *   既是正确的调度，也支持取消（取消时中断工作线程）。
+ * - `assertNotMainThread()` 是硬护栏：真机/模拟器上若在主线程发起请求，立刻抛错而不是等待系统
+ *   抛 NetworkOnMainThreadException —— 让同类回归在第一次点击就暴露。
+ * - 真实故障（离线 / HTTP / 认证 / 解析）如实返回 ServiceResult.Err，绝不回退模拟响应。
+ */
+class ApiRepository(
+    private val baseUrl: String = SessionStore.DEFAULT_API_BASE,
+    private var token: String = "",
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : MoriRepository {
+    override val usesDemoData = false
+
+    private val cache = ApiCache()
+    private var lastAccountToken: String? = null
+    private var lastAccount: Account? = null
+
+    /** 测试用：记录执行网络 I/O 的线程名，验证确实不在主线程 */
+    @Volatile
+    var threadProbe: ((String) -> Unit)? = null
+
+    fun getBaseUrl() = baseUrl
+
+    fun setToken(value: String) {
+        if (value != token) {
+            token = value
+            lastAccount = null
+            lastAccountToken = null
+            cache.messages.clear()
+        }
+    }
+
+    fun hasToken() = token.isNotBlank()
+
+    private fun endpoint(path: String) = "$baseUrl$path"
+
+    private sealed class HttpOutcome {
+        data class Body(val text: String, val code: Int) : HttpOutcome()
+        data class Failure(val kind: ServiceResult.Err.Kind, val message: String) : HttpOutcome()
+    }
+
+    // ---------------- 线程与调度 ----------------
+
+    /**
+     * 主线程护栏。非 Android 环境（JVM 单元测试）里 Looper 未 mock 会抛异常，忽略即可。
+     */
+    private fun assertNotMainThread() {
+        try {
+            val looper = android.os.Looper.myLooper()
+            if (looper != null && looper == android.os.Looper.getMainLooper()) {
+                throw IllegalStateException("网络请求不得在主线程执行：$baseUrl")
+            }
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("主线程") == true) throw e
+        } catch (_: Throwable) {
+            // 非 Android 运行环境，跳过
+        }
+    }
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        body: String?,
+        auth: Boolean = true
+    ): HttpOutcome = runInterruptible(ioDispatcher) {
+        blockingRequest(method, path, body, auth)
+    }
+
+    private suspend fun upload(path: String, audioPath: String): HttpOutcome =
+        runInterruptible(ioDispatcher) { blockingUpload(path, audioPath) }
+
+    private fun blockingRequest(method: String, path: String, body: String?, auth: Boolean): HttpOutcome {
+        assertNotMainThread()
+        threadProbe?.invoke(Thread.currentThread().name)
+        var conn: HttpURLConnection? = null
+        return try {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("已取消")
+            conn = (URL(endpoint(path)).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = if (method != "GET") 65_000 else READ_TIMEOUT_MS
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                if (auth && token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                if (body != null) {
+                    doOutput = true
+                    outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use {
+                BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText()
+            } ?: ""
+            if (code in 200..299) HttpOutcome.Body(text, code) else failureOf(code, text)
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            HttpOutcome.Failure(
+                ServiceResult.Err.Kind.OFFLINE,
+                "业务服务不可达：$baseUrl（${e.javaClass.simpleName}）"
+            )
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    private fun blockingUpload(path: String, audioPath: String): HttpOutcome {
+        assertNotMainThread()
+        threadProbe?.invoke(Thread.currentThread().name)
+        var conn: HttpURLConnection? = null
+        return try {
+            val file = java.io.File(audioPath)
+            if (!file.exists() || file.length() == 0L) {
+                return HttpOutcome.Failure(ServiceResult.Err.Kind.PERMISSION, "录音文件不存在或为空")
+            }
+            if (file.length() > MAX_AUDIO_BYTES) {
+                return HttpOutcome.Failure(ServiceResult.Err.Kind.HTTP, "录音过大（>10MB），请缩短时长")
+            }
+            val boundary = "----MoriBoundary${System.currentTimeMillis()}"
+            conn = (URL(endpoint(path)).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = UPLOAD_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            }
+            conn.outputStream.use { out ->
+                val head = "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"audio\"; filename=\"voice.m4a\"\r\n" +
+                    "Content-Type: audio/mp4\r\n\r\n"
+                out.write(head.toByteArray(StandardCharsets.UTF_8))
+                file.inputStream().use { it.copyTo(out) }
+                out.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() } ?: ""
+            if (code in 200..299) HttpOutcome.Body(text, code) else failureOf(code, text)
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            HttpOutcome.Failure(ServiceResult.Err.Kind.OFFLINE, "转写服务不可达（${e.javaClass.simpleName}）")
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) { }
+        }
+    }
+
+    private fun failureOf(code: Int, text: String): HttpOutcome.Failure {
+        val msg = try {
+            val o = JSONObject(text)
+            o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+        } catch (_: Exception) { "HTTP $code" }
+        val kind = when (code) {
+            401, 403 -> ServiceResult.Err.Kind.AUTH
+            404 -> ServiceResult.Err.Kind.HTTP
+            else -> ServiceResult.Err.Kind.HTTP
+        }
+        return HttpOutcome.Failure(kind, msg)
+    }
+
+    private inline fun <T> decode(text: String, transform: (JSONObject) -> T): ServiceResult<T> =
+        try { ServiceResult.Ok(transform(JSONObject(text))) }
+        catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "响应解析失败：${e.message}") }
+
+    // ---------------- 账号与会话 ----------------
+
+    override suspend fun getAccount(): ServiceResult<Account> {
+        if (token.isBlank()) {
+            return ServiceResult.Err(ServiceResult.Err.Kind.AUTH, "尚未建立会话，请先完成首次设置")
+        }
+        if (lastAccount != null && lastAccountToken == token) return ServiceResult.Ok(lastAccount!!)
+        return when (val r = request("GET", "/v1/account", null)) {
+            is HttpOutcome.Body -> decode(r.text) { parseAccount(it).also { a ->
+                lastAccount = a; lastAccountToken = token
+            } }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    override suspend fun createSession(displayName: String, timezone: String): ServiceResult<Account> {
+        val payload = JSONObject().put("display_name", displayName).put("timezone", timezone).toString()
+        return when (val r = request("POST", "/v1/session", payload, auth = false)) {
+            is HttpOutcome.Body -> decode(r.text) {
+                val a = parseAccount(it)
+                if (a.token.isBlank()) throw IllegalStateException("服务未返回 token")
+                token = a.token
+                lastAccount = a
+                lastAccountToken = a.token
+                a
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    override suspend fun completeOnboarding(displayName: String, skipped: Boolean, draft: String): ServiceResult<Account> {
+        val body = JSONObject()
+            .put("interests", JSONArray()).put("research_topics", JSONArray())
+            .put("concerns", JSONArray()).put("skipped", skipped).put("draft_text", draft).toString()
+        return when (val r = request("POST", "/v1/onboarding", body)) {
+            is HttpOutcome.Body -> when (val account = getAccount()) {
+                is ServiceResult.Err -> account
+                is ServiceResult.Ok -> {
+                    val updated = account.data.copy(onboardingComplete = true, token = token)
+                    lastAccount = updated
+                    lastAccountToken = token
+                    ServiceResult.Ok(updated)
+                }
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    // ---------------- 会话（按 account|mode 隔离） ----------------
+
+    override suspend fun getChat(accountId: String, mode: String): ServiceResult<List<Message>> {
+        val k = "$accountId|$mode"
+        cache.messages[k]?.let { return ServiceResult.Ok(it) }
+        return when (val r = request("GET", "/v1/chat/$mode", null)) {
+            is HttpOutcome.Body -> {
+                val list = try {
+                    val arr = JSONObject(r.text).optJSONArray("items") ?: JSONArray()
+                    (0 until arr.length()).map { parseMessage(arr.getJSONObject(it), k) }
+                } catch (e: Exception) {
+                    return ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "聊天解析失败：${e.message}")
+                }
+                cache.messages[k] = list
+                ServiceResult.Ok(list)
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    override suspend fun sendTurn(accountId: String, mode: String, text: String?, topic: String?,
+                                  image: ChatImage?, shareSummary: Boolean, shareWearable: Boolean): ServiceResult<List<Message>> {
+        val k = "$accountId|$mode"
+        val obj = JSONObject().put("request_id", java.util.UUID.randomUUID().toString())
+        text?.let { obj.put("text", it) }
+        topic?.let { obj.put("topic", it) }
+        image?.let { obj.put("image_base64", it.base64).put("image_mime", it.mimeType) }
+        obj.put("share_summary", shareSummary)
+        obj.put("share_wearable", shareWearable)
+        return when (val r = request("POST", "/v1/chat/$mode/turn", obj.toString())) {
+            is HttpOutcome.Body -> {
+                val response: JSONObject
+                val incoming = try {
+                    response = JSONObject(r.text)
+                    val arr = response.optJSONArray("messages") ?: JSONArray()
+                    (0 until arr.length()).map { parseMessage(arr.getJSONObject(it), k) }
+                } catch (e: Exception) {
+                    return ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "消息解析失败：${e.message}")
+                }
+                // 服务端返回增量消息：只追加到当前 key，不触碰其他会话
+                val merged: List<Message> = (cache.messages[k] ?: emptyList()) + incoming
+                cache.messages[k] = merged
+                val notice = response.str("notice") ?: if (response.optString("mode_used") == "mock") {
+                    "本轮为模型演示回复"
+                } else null
+                ServiceResult.Ok(merged, notice)
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message) // 不回退模拟
+        }
+    }
+
+    /** 乐观更新：只写当前会话桶，失败时由调用方回滚 */
+    fun cacheAppend(accountId: String, mode: String, message: Message) {
+        val k = "$accountId|$mode"
+        cache.messages[k] = (cache.messages[k] ?: emptyList()) + message
+    }
+
+    override suspend fun setWatchPaused(accountId: String, paused: Boolean): ServiceResult<Boolean> =
+        servicePost("/v1/chat/watch/pause", JSONObject().put("paused", paused).toString()) {
+            it.getBoolean("paused").also { actual -> cache.watchPaused[accountId] = actual }
+        }
+    override suspend fun isWatchPaused(accountId: String): Boolean =
+        serviceGet("/v1/chat/watch/state") { it.getBoolean("paused") }.getOrNull()
+            ?: cache.watchPaused[accountId] ?: false
+    override suspend fun setWatchTopic(accountId: String, topic: String) { cache.watchTopic[accountId] = topic }
+    override suspend fun getWatchTopic(accountId: String) = cache.watchTopic[accountId] ?: "wellbeing"
+
+    override suspend fun shareWatchSummary(accountId: String): ServiceResult<String> =
+        serviceGet("/v1/shared-summaries") { root ->
+            val summaries = root.getJSONArray("items")
+            (0 until summaries.length()).mapNotNull { position ->
+                val summary = summaries.getJSONObject(position)
+                val grants = summary.optJSONArray("authorizations") ?: JSONArray()
+                val allowed = (0 until grants.length()).any { index ->
+                    val grant = grants.getJSONObject(index)
+                    grant.optString("audience") == "watch" && grant.optString("status") == "active"
+                }
+                if (allowed && !summary.optBoolean("revoked")) summary.optString("body") else null
+            }.joinToString("\n")
+        }
+
+    // ---------------- 报告 ----------------
+
+    override suspend fun getReport(period: String, scope: String, anchor: String): ServiceResult<Report> =
+        when (val r = request("GET", "/v1/reports/$period?scope=$scope&anchor=$anchor", null)) {
+            is HttpOutcome.Body -> try { parseReport(JSONObject(r.text)) }
+                catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "报告解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    // ---------------- 任务 ----------------
+
+    override suspend fun getTasks(scope: String?): ServiceResult<List<Task>> {
+        val path = if (scope == null) "/v1/tasks" else "/v1/tasks?scope=$scope"
+        return when (val r = request("GET", path, null)) {
+            is HttpOutcome.Body -> try {
+                val arr = JSONObject(r.text).optJSONArray("items") ?: JSONArray()
+                ServiceResult.Ok((0 until arr.length()).map { parseTask(arr.getJSONObject(it)) })
+            } catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "任务解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    override suspend fun createTask(scope: String, horizon: String, title: String, dueDate: String, reminderFrequency: String): ServiceResult<Task> {
+        val body = JSONObject().put("scope", scope).put("horizon", horizon).put("title", title)
+            .put("due_date", dueDate).put("reminder_frequency", reminderFrequency).toString()
+        return servicePost("/v1/tasks", body) { parseTask(it) }
+    }
+
+    override suspend fun confirmTask(id: String, eventId: String, status: String, confirmedOn: String): ServiceResult<Task> {
+        // event_id 即幂等键：同一 event_id 重复提交，服务端只记一次
+        val body = JSONObject().put("event_id", eventId).put("status", status)
+            .put("confirmed_on", confirmedOn).toString()
+        return servicePost("/v1/tasks/$id/confirm", body) { parseTask(it) }
+    }
+
+    override suspend fun rescheduleTask(id: String, newDueDate: String): ServiceResult<Task> {
+        val body = JSONObject().put("due_date", newDueDate).toString()
+        return servicePost("/v1/tasks/$id", body) { parseTask(it) }
+    }
+
+    // ---------------- 热点 / 搭子 / 日记 ----------------
+
+    override suspend fun getTopics(): ServiceResult<List<Topic>> =
+        serviceGet("/v1/topics") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { parseTopic(arr.getJSONObject(it)) }
+        }
+
+    override suspend fun toggleTopicInterest(id: String): ServiceResult<List<Topic>> =
+        when (val r = request("POST", "/v1/topics/$id/interest", "{}")) {
+            is HttpOutcome.Body -> getTopics()
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    override suspend fun getCompanions(): ServiceResult<List<Companion>> =
+        serviceGet("/v1/companions") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i -> parseCompanion(arr.getJSONObject(i)) }
+        }
+
+    override suspend fun generateBook(role: String, maxAge: Int): ServiceResult<Companion> {
+        val body = JSONObject().put("max_age", maxAge).toString()
+        return servicePost("/v1/companions/$role/book", body) { parseCompanion(it) }
+    }
+
+    override suspend fun getMilestones(): ServiceResult<List<Milestone>> =
+        serviceGet("/v1/milestones") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Milestone(o.optString("icon"), o.optString("title"), o.optString("detail"), o.optString("archive_tag"))
+            }
+        }
+
+    override suspend fun getDiaries(kind: String, role: String?): ServiceResult<List<DiaryEntry>> {
+        val q = if (role == null) "" else "?role=$role"
+        return serviceGet("/v1/diaries/$kind$q") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i -> parseDiary(arr.getJSONObject(i)) }
+        }
+    }
+
+    override suspend fun saveDiary(entry: DiaryEntry): ServiceResult<DiaryEntry> {
+        val body = JSONObject().put("title", entry.title).put("body", entry.body)
+            .put("day", entry.day).put("status", entry.status).toString()
+        return servicePost("/v1/diaries/${entry.kind}", body) { parseDiary(it) }
+    }
+
+    // ---------------- 记忆（含 30 天回收站） ----------------
+
+    override suspend fun getMemories(accountId: String): ServiceResult<List<MemoryItem>> {
+        val active = when (val result = request("GET", "/v1/memories", null)) {
+            is HttpOutcome.Body -> try {
+                val body = JSONTokener(result.text).nextValue()
+                parseMemories(if (body is JSONArray) body else (body as JSONObject).getJSONArray("items"), accountId)
+            } catch (_: Exception) {
+                return ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "记忆列表格式不正确")
+            }
+            is HttpOutcome.Failure -> return ServiceResult.Err(result.kind, result.message)
+        }
+        return when (val trash = serviceGet("/v1/memories/recycle") { parseMemories(it.getJSONArray("items"), accountId) }) {
+            is ServiceResult.Ok -> ServiceResult.Ok(active + trash.data)
+            is ServiceResult.Err -> trash
+        }
+    }
+
+    override suspend fun addMemory(accountId: String, content: String, source: String): ServiceResult<List<MemoryItem>> {
+        val body = JSONObject().put("content", content).put("source", source).toString()
+        return when (val result = request("POST", "/v1/memories", body)) {
+            is HttpOutcome.Body -> getMemories(accountId)
+            is HttpOutcome.Failure -> ServiceResult.Err(result.kind, result.message)
+        }
+    }
+
+    override suspend fun deleteMemory(accountId: String, id: String, kind: String,
+                                      label: String): ServiceResult<List<MemoryItem>> {
+        val body = JSONObject().put("kind", kind).put("ref_id", id).put("label", label).toString()
+        return when (val r = request("DELETE", "/v1/memories", body)) {
+            is HttpOutcome.Body -> getMemories(accountId)
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    override suspend fun restoreMemory(accountId: String, id: String): ServiceResult<List<MemoryItem>> =
+        when (val r = servicePost("/v1/memories/recycle/$id/restore", "{}") { it }) {
+            is ServiceResult.Ok -> if (r.data.optString("state") == "restored") getMemories(accountId)
+                else ServiceResult.Err(ServiceResult.Err.Kind.HTTP, r.data.optString("message", "恢复失败"))
+            is ServiceResult.Err -> r
+        }
+
+    // ---------------- 穿戴 ----------------
+
+    suspend fun configureAndProbeModel(role: String, provider: String, model: String, key: String): ServiceResult<String> {
+        val config = JSONObject().put("provider_id", provider).put("model", model)
+        if (key.isNotBlank()) config.put("api_key", key)
+        return when (val saved = request("PUT", "/v1/companions/$role/model", config.toString())) {
+            is HttpOutcome.Failure -> ServiceResult.Err(saved.kind, saved.message)
+            is HttpOutcome.Body -> servicePost("/v1/companions/$role/model/test", "{}") {
+                "${it.optString("model_status")} · ${it.optString("message")}"
+            }
+        }
+    }
+
+    suspend fun importSteps(day: String, steps: Long, sourceName: String): ServiceResult<String> {
+        val record = JSONObject().put("day", day).put("metric_key", "steps")
+            .put("value", steps).put("unit", "步").put("source", "wearable")
+            .put("source_name", sourceName).put("external_id", "health-connect-steps-$day")
+        return servicePost("/v1/wearables/import", JSONObject().put("records", JSONArray().put(record)).toString()) {
+            if (it.optInt("unchanged") > 0) "当天记录已同步" else "当天步数已同步"
+        }
+    }
+
+    override suspend fun getWearableState(accountId: String): ServiceResult<WearableState> =
+        serviceGet("/v1/wearables/state") { json ->
+            WearableState(
+                apiAvailable = json.optBoolean("api_available", true),
+                permissionGranted = json.optString("permission_state") == "granted",
+                permissionState = json.optString("permission_state", "not_requested"),
+                source = json.optString("source", "api"),
+                sourceName = json.optString("source_name", "业务服务"),
+                lastSyncAt = json.optString("last_sync_at").takeIf { it.isNotBlank() },
+                steps = json.optString("steps", "暂无记录"),
+                note = json.optString("note", "")
+            )
+        }
+
+    override suspend fun setWearablePermission(accountId: String, state: String): ServiceResult<WearableState> =
+        servicePost("/v1/wearables/permission", JSONObject().put("state", state).toString()) { json ->
+            WearableState(
+                apiAvailable = json.optBoolean("api_available", true),
+                permissionGranted = state == "granted",
+                permissionState = state,
+                source = json.optString("source", if (state == "granted") "band" else "api"),
+                sourceName = json.optString("source_name", "业务服务"),
+                lastSyncAt = json.optString("last_sync_at").takeIf { it.isNotBlank() },
+                steps = json.optString("steps", "暂无记录"),
+                note = json.optString("note", "")
+            )
+        }
+
+    // ---------------- 语音 ----------------
+
+    override suspend fun transcribeVoice(audioPath: String): ServiceResult<String> =
+        when (val r = upload("/v1/voice/transcribe", audioPath)) {
+            is HttpOutcome.Body -> decode(r.text) {
+                val text = it.optString("text").trim()
+                if (text.isEmpty()) throw IllegalStateException("识别结果为空")
+                text
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    override suspend fun ping(): ServiceResult<String> =
+        when (val r = request("GET", "/health", null, auth = false)) {
+            is HttpOutcome.Body -> ServiceResult.Ok("ok")
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    override suspend fun clearSessionCache() {
+        cache.messages.clear()
+        cache.watchPaused.clear()
+        cache.watchTopic.clear()
+        token = ""
+        lastAccount = null
+        lastAccountToken = null
+    }
+
+    private suspend fun <T> serviceGet(path: String, transform: (JSONObject) -> T): ServiceResult<T> =
+        when (val r = request("GET", path, null)) {
+            is HttpOutcome.Body -> try { ServiceResult.Ok(transform(JSONObject(r.text))) }
+                catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    private suspend fun <T> servicePost(path: String, body: String, transform: (JSONObject) -> T): ServiceResult<T> =
+        when (val r = request("POST", path, body)) {
+            is HttpOutcome.Body -> try { ServiceResult.Ok(transform(JSONObject(r.text))) }
+                catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
+    // ---------------- JSON 解析 ----------------
+
+    /** JSONObject.optString 会把 JSON null 变成字符串 "null"，这里统一收口 */
+    private fun JSONObject.str(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    private fun parseAccount(o: JSONObject) = Account(
+        o.optString("user_id"), o.optString("display_name"),
+        o.optString("timezone", "Asia/Shanghai"), o.optBoolean("onboarding_complete"), o.optString("token")
+    )
+
+    private fun parseMessage(o: JSONObject, k: String) = Message(
+        o.optString("id"), o.optString("speaker"), o.optString("text"),
+        o.optString("created_at"), o.optString("mood", "neutral"),
+        o.str("topic_id"), k, o.optBoolean("deleted")
+    )
+
+    private fun parseTask(o: JSONObject) = Task(
+        o.optString("id"), o.optString("scope"), o.optString("horizon"),
+        o.optString("title"), o.optString("due_date"), o.optString("status", "pending"),
+        o.str("confirmed_on"), o.str("parent_id"), o.str("event_id"),
+        o.optString("reminder_frequency", "once"), "api"
+    )
+
+    private fun parseTopic(o: JSONObject) = Topic(
+        o.optString("id"), o.optString("title"), o.optString("summary"),
+        o.optString("source"), o.optString("source_name"),
+        o.str("url"), o.optString("published_at"),
+        o.optBoolean("demo"), o.optBoolean("interested")
+    )
+
+    private fun parseCompanion(o: JSONObject): Companion {
+        val chapters = o.optJSONArray("chapters") ?: JSONArray()
+        return Companion(
+            o.optString("role"), o.optString("name"), o.optInt("age"),
+            (0 until chapters.length()).map { chapters.getJSONObject(it).optString("title") },
+            o.optString("model_status", "mock"), o.optString("book_status", "empty"),
+            (0 until chapters.length()).map {
+                val c = chapters.getJSONObject(it)
+                BookChapter(c.optInt("age"), c.optString("title"), c.optString("summary"))
+            },
+            o.optInt("max_age"),
+            o.optInt("book_progress", 0),
+            o.str("book_updated_at")
+        )
+    }
+
+    private fun parseDiary(o: JSONObject) = DiaryEntry(
+        o.optString("id"), o.optString("kind"), o.optString("origin"),
+        o.str("role"), o.optString("title"), o.optString("body"),
+        o.optString("day"), o.optString("status", "confirmed"), o.optBoolean("readonly"),
+        o.str("archive_tag"), "api"
+    )
+
+    private fun parseMemories(arr: JSONArray, accountId: String): List<MemoryItem> {
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            MemoryItem(
+                o.str("id") ?: o.getString("ref_id"), o.str("content") ?: o.optString("label"),
+                o.str("source") ?: when (o.optString("kind")) {
+                    "chat" -> "会话"
+                    "summary" -> "授权摘要"
+                    else -> "日记"
+                },
+                o.optString("created_at"), o.str("deleted_at"),
+                o.optBoolean("shared"), accountId, o.optString("kind", "diary")
+            )
+        }
+    }
+
+    private fun parseReport(o: JSONObject): ServiceResult<Report> {
+        val sections = o.optJSONArray("sections") ?: JSONArray()
+        val list = (0 until sections.length()).map { s ->
+            val so = sections.getJSONObject(s)
+            val rows = so.optJSONArray("rows") ?: JSONArray()
+            ReportSection(so.optString("id"), so.optString("title"),
+                (0 until rows.length()).map { r ->
+                    val ro = rows.getJSONObject(r)
+                    ReportRow(ro.optString("label"), ro.str("value"), ro.str("unit"), ro.str("source"))
+                })
+        }
+        val tasks = o.optJSONArray("tasks") ?: JSONArray()
+        val prev = o.optJSONArray("previous_tasks") ?: JSONArray()
+        return ServiceResult.Ok(Report(
+            o.optString("period"), o.optString("scope"), o.optString("start_date"), o.optString("end_date"),
+            list, (0 until tasks.length()).map { parseTask(tasks.getJSONObject(it)) },
+            (0 until prev.length()).map { parseTask(prev.getJSONObject(it)) },
+            o.optBoolean("has_demo_data"), "api"
+        ))
+    }
+
+    private class ApiCache {
+        val messages = ConcurrentHashMap<String, List<Message>>()
+        val watchPaused = ConcurrentHashMap<String, Boolean>()
+        val watchTopic = ConcurrentHashMap<String, String>()
+    }
+}
+
+// 顶层常量：避免 companion object 遮蔽数据类 Companion
+private const val CONNECT_TIMEOUT_MS = 8000
+private const val READ_TIMEOUT_MS = 10000
+private const val UPLOAD_TIMEOUT_MS = 30000
+private const val MAX_AUDIO_BYTES = 10L * 1024 * 1024

@@ -1,0 +1,479 @@
+"""外部约定的 API 类型（snake_case，UTF-8）。
+
+这里的类型是业务服务与安卓端之间的稳定契约；模型服务 8001 的内部类型在
+companion_client.py 中以普通 dict 构造，不暴露给 App。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Optional, Union
+
+from pydantic import AliasChoices, BaseModel, Field
+
+Role = Literal["physical", "psychological"]
+Mode = Literal["physical", "psychological", "group", "watch"]
+TopicKey = Literal["wellbeing", "news", "fiction"]
+Mood = Literal["neutral", "happy", "angry"]
+DiaryKind = Literal["ai", "physical", "psychological"]
+DiaryOrigin = Literal["user", "ai"]
+DiaryStatus = Literal["draft", "confirmed"]
+Horizon = Literal["short", "long"]
+TaskStatus = Literal["pending", "completed", "skipped"]
+ArchiveTag = Literal["milestone", "people", "book", "hobby"]
+Period = Literal["daily", "monthly", "yearly"]
+ProviderId = Literal["mock", "server_configured", "deepseek", "doubao"]
+Audience = Literal["self", "other_companion", "group", "watch", "recommendation", "third_party"]
+AuthorizationStatus = Literal["active", "rejected", "revoked"]
+Frequency = Literal["once", "daily", "weekly"]
+ReminderStatus = Literal["scheduled", "triggered", "closed", "skipped"]
+MemoryKind = Literal["diary", "summary", "chat"]
+TopicSource = Literal["github", "news", "demo"]
+
+
+class Message(BaseModel):
+    id: str
+    speaker: Literal["user", "physical", "psychological"]
+    text: str
+    created_at: str
+    mood: Mood
+    topic_id: Optional[str] = None
+
+
+class DiaryEntry(BaseModel):
+    id: str
+    kind: DiaryKind
+    origin: DiaryOrigin
+    role: Optional[Role] = None
+    title: str
+    body: str
+    day: str
+    status: DiaryStatus
+    readonly: bool
+    use_in_chat: bool
+    archive_tag: Optional[ArchiveTag] = None
+    is_example: bool = False
+
+
+class Task(BaseModel):
+    id: str
+    scope: Role
+    horizon: Horizon
+    title: str
+    due_date: str
+    status: TaskStatus
+    confirmed_on: Optional[str] = None
+    parent_id: Optional[str] = None
+
+
+class ReportRow(BaseModel):
+    label: str
+    value: Optional[str] = None
+    unit: Optional[str] = None
+    source: Optional[str] = None
+    observed_at: Optional[str] = None
+    data_kind: Optional[str] = None
+
+
+class ReportSection(BaseModel):
+    id: str
+    title: str
+    rows: list[ReportRow]
+
+
+class Report(BaseModel):
+    period: Period
+    scope: Role
+    start_date: str
+    end_date: str
+    sections: list[ReportSection]
+    tasks: list[Task]
+    previous_tasks: list[Task]
+    has_demo_data: bool
+    generated_at: str
+    coverage: dict[str, Any]
+    demo_rows: list[ReportRow] = Field(default_factory=list)
+    example_rows: list[ReportRow] = Field(default_factory=list)
+    has_example_data: bool = False
+
+
+class Companion(BaseModel):
+    role: Role
+    name: str
+    age: int
+    keywords: list[str]
+    book_status: Literal["empty", "ready"]
+    can_edit: bool
+    model_status: str
+
+
+class BookChapter(BaseModel):
+    age: int
+    title: str
+    summary: str
+
+
+class CompanionBook(BaseModel):
+    role: Role
+    status: Literal["empty", "ready"]
+    chapters: list[BookChapter]
+    owner_user_id: Optional[str] = None
+    model_version: Optional[str] = None
+    provider: Optional[str] = None
+    verified_date: Optional[str] = None
+
+
+class TopicItem(BaseModel):
+    id: str
+    title: str
+    summary: str
+    source: str
+    source_name: str
+    url: Optional[str] = None
+    published_at: Optional[str] = None
+    demo: bool
+    source_kind: str = "example"  # real_github（真实原链接）/ example（新闻示例）/ real
+
+
+class SessionIn(BaseModel):
+    display_name: str = "演示用户"
+    timezone: str = "Asia/Shanghai"
+
+
+class SessionOut(BaseModel):
+    user_id: str
+    account_id: str
+    token: str
+    display_name: str
+    timezone: str
+    onboarding_complete: bool
+
+
+class AccountOut(BaseModel):
+    user_id: str
+    account_id: str
+    display_name: str
+    timezone: str
+    onboarding_complete: bool
+
+
+class VoiceTranscript(BaseModel):
+    text: str
+    mode_used: Literal["mock", "live", "local"]
+    draft: bool = True
+    note: str = ""
+
+
+class HealthProfileIn(BaseModel):
+    favorite_sports: list[str] = Field(default_factory=list)
+    height_cm: Optional[float] = None
+    weight_kg: Optional[float] = None
+    sleep_note: Optional[str] = None
+    activity_note: Optional[str] = None
+
+
+class OnboardingIn(BaseModel):
+    mood: Optional[str] = None
+    interests: list[str] = Field(default_factory=list)
+    research_topics: list[str] = Field(default_factory=list)
+    concerns: list[str] = Field(default_factory=list)
+    # 项目书把情感压力与经济压力单列，均可选、可跳过。
+    emotional_pressure: Optional[str] = None
+    financial_pressure: Optional[str] = None
+    health_profile: HealthProfileIn = Field(default_factory=HealthProfileIn)
+
+
+class CompanionIn(BaseModel):
+    name: str
+    age: int = Field(ge=1, le=120)
+    keywords: list[str] = Field(default_factory=list)
+
+
+class BookIn(BaseModel):
+    max_age: int = Field(ge=18, le=80)
+
+
+class ModelConfigIn(BaseModel):
+    provider_id: ProviderId
+    model: str
+    api_key: Optional[str] = None  # 只进进程内存，绝不入库/回显/记日志
+
+
+class ModelConfigOut(BaseModel):
+    role: Role
+    provider_id: ProviderId
+    model: str
+    model_status: str
+
+
+class ModelTestOut(BaseModel):
+    role: Role
+    model_status: str
+    message: str
+
+
+class ChatTurnIn(BaseModel):
+    request_id: str
+    text: Optional[str] = None
+    topic: Optional[TopicKey] = None
+    share_summary: bool = False
+    share_wearable: bool = False
+    image_base64: Optional[str] = None
+    image_mime: Optional[str] = None
+    # 录音入口：与图片一样只在模型侧做热量/内容估算，业务层不保存原始媒体。
+    audio_base64: Optional[str] = None
+    audio_mime: Optional[str] = None
+
+
+class WatchPauseIn(BaseModel):
+    paused: bool = True
+
+
+class WatchPauseOut(BaseModel):
+    mode: Literal["watch"] = "watch"
+    paused: bool
+
+
+class ReminderPrompt(BaseModel):
+    reminder_id: str
+    task_id: str
+    text: str
+    trigger_at: str
+    frequency: Frequency
+    consent: bool = True
+
+
+class ChatTurnOut(BaseModel):
+    messages: list[Message]
+    task_prompts: list[Task]
+    drafts: list[DiaryEntry]
+    mode_used: Literal["mock", "live"]
+    # 下面两个是可选的解释性字段：上游降级说明与模型提出但未落库的任务建议。
+    notice: Optional[str] = None
+    goal_suggestions: list[dict[str, Any]] = Field(default_factory=list)
+    reminder_prompts: list[ReminderPrompt] = Field(default_factory=list)
+    context_diagnostic: dict[str, Any] = Field(default_factory=dict)
+
+
+class DiaryIn(BaseModel):
+    title: str
+    body: str
+    day: str
+    use_in_chat: bool = False
+    archive_tag: Optional[ArchiveTag] = None
+    example: bool = False  # 明确标记的示例历史，不进入真实统计
+
+
+class DiaryPatch(BaseModel):
+    title: Optional[str] = None
+    body: Optional[str] = None
+    status: Optional[DiaryStatus] = None
+    use_in_chat: Optional[bool] = None
+
+
+class TaskIn(BaseModel):
+    scope: Role
+    horizon: Horizon
+    title: str
+    due_date: str
+    parent_id: Optional[str] = None
+
+
+class TaskConfirmIn(BaseModel):
+    event_id: str
+    status: Literal["completed", "skipped"]
+    confirmed_on: str
+
+
+class WearableRecordIn(BaseModel):
+    day: str
+    metric_key: str
+    value: Optional[Union[int, float, str]] = None
+    unit: Optional[str] = None
+    source: Literal["wearable", "demo"]
+    source_name: str
+    external_id: Optional[str] = None
+
+
+class WearableImportIn(BaseModel):
+    records: list[WearableRecordIn] = Field(default_factory=list)
+
+
+class RoomOut(BaseModel):
+    physical_outfit: str = ""
+    psychological_outfit: str = ""
+
+
+# ---------- 数据授权 ----------
+
+class SharedSummaryIn(BaseModel):
+    scope: Role
+    title: str
+    body: str
+    audiences: list[Audience] = Field(default_factory=list)
+
+
+class AuthorizationIn(BaseModel):
+    scope: Role
+    audience: Audience
+    summary_id: Optional[str] = None
+    note: Optional[str] = None
+
+
+class AuthorizationOut(BaseModel):
+    id: str
+    scope: Role
+    audience: Audience
+    summary_id: Optional[str] = None
+    status: AuthorizationStatus
+    note: Optional[str] = None
+    granted_at: str
+    revoked_at: Optional[str] = None
+    created_at: str
+
+
+class SharedSummaryOut(BaseModel):
+    id: str
+    user_id: str
+    scope: Role
+    title: str
+    body: str
+    revoked: bool
+    created_at: str
+    authorizations: list[AuthorizationOut] = Field(default_factory=list)
+
+
+class ContextDiagnosticOut(BaseModel):
+    blocked_sources: list[str]
+    mode_audiences: dict[str, list[str]]
+    shared_source: str
+
+
+# ---------- 提醒 ----------
+
+class ReminderIn(BaseModel):
+    task_id: str
+    title: str
+    trigger_at: str  # 本地时间，如 2026-12-10T09:00
+    consent: bool
+    frequency: Frequency = "once"
+    note: Optional[str] = None
+
+
+class ReminderFrequencyIn(BaseModel):
+    frequency: Frequency
+
+
+class ReminderRescheduleIn(BaseModel):
+    trigger_at: str
+
+
+class ReminderEventOut(BaseModel):
+    event_type: str
+    detail: Optional[str] = None
+    occurred_at: str
+
+
+class ReminderOut(BaseModel):
+    id: str
+    user_id: str
+    task_id: str
+    title: str
+    trigger_at: str
+    timezone: str
+    consent: bool
+    frequency: Frequency
+    status: ReminderStatus
+    revision: int
+    note: Optional[str] = None
+    created_at: str
+    closed_at: Optional[str] = None
+    events: list[ReminderEventOut] = Field(default_factory=list)
+
+
+# ---------- 穿戴 / 记忆 / 话题 ----------
+
+class WearableStatusOut(BaseModel):
+    available: bool
+    reason: Optional[str] = None
+    source: Optional[str] = None
+    source_name: Optional[str] = None
+    last_sync_at: Optional[str] = None
+    window_start: str
+    window_end: str
+
+
+class WearableImportOut(BaseModel):
+    accepted: int
+    updated: int
+    unchanged: int = 0
+
+
+class MemoryItemOut(BaseModel):
+    """安卓端 GET /v1/memories 的列表项：记忆可枚举，才能逐条删除/恢复。"""
+
+    kind: MemoryKind
+    ref_id: str
+    label: str
+    detail: Optional[str] = None
+    source: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class MemoryCreateIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000, validation_alias=AliasChoices("text", "body", "content"))
+
+
+class MemoryDeleteIn(BaseModel):
+    kind: MemoryKind
+    ref_id: str
+    label: str
+
+
+class MemoryDeleteOut(BaseModel):
+    id: str
+    kind: MemoryKind
+    ref_id: str
+    label: str
+    deleted_at: str
+    purge_after: str
+
+
+class RecycleItemOut(BaseModel):
+    id: str
+    kind: MemoryKind
+    ref_id: str
+    label: str
+    deleted_at: str
+    purge_after: str
+    days_remaining: int
+
+
+class RestoreIn(BaseModel):
+    authorization_id: Optional[str] = None
+
+
+class RestoreOut(BaseModel):
+    id: str
+    state: Literal["restored", "authorization_required", "expired"]
+    message: str
+    action: Optional[str] = None
+
+
+class PurgeOut(BaseModel):
+    purged: int
+
+
+class TopicIn(BaseModel):
+    id: str
+    title: str
+    summary: str
+    source: TopicSource
+    source_name: str
+    url: Optional[str] = None
+    published_at: Optional[str] = None
+    demo: bool = False
+
+
+class ExampleSeedOut(BaseModel):
+    seeded: int
+    days: list[str]
