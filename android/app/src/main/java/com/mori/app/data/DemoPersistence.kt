@@ -7,6 +7,7 @@ package com.mori.app.data
 interface DemoPersistence {
     var conversationsJson: String?
     var tasksJson: String?
+    var journalJson: String?
     var watchPaused: Boolean
     var watchTopic: String
     var wearablePermissionValue: String
@@ -19,6 +20,7 @@ interface DemoPersistence {
 class InMemoryDemoPersistence : DemoPersistence {
     override var conversationsJson: String? = null
     override var tasksJson: String? = null
+    override var journalJson: String? = null
     override var watchPaused: Boolean = false
     override var watchTopic: String = "wellbeing"
     override var wearablePermissionValue: String = "not_requested"

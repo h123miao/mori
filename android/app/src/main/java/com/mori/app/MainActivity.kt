@@ -90,7 +90,12 @@ private sealed interface SessionUi {
     data class Failed(val title: String, val message: String, val authFailure: Boolean) : SessionUi
 }
 
-private data class OnboardingRequest(val name: String, val skipped: Boolean, val draft: String)
+private data class OnboardingRequest(
+    val name: String,
+    val skipped: Boolean,
+    val draft: String,
+    val answers: com.mori.app.data.OnboardingAnswers
+)
 
 @Composable
 private fun MoriApp(container: AppContainer) {
@@ -109,6 +114,7 @@ private fun MoriApp(container: AppContainer) {
     var showSourceSwitch by remember { mutableStateOf(false) }
     var tab by remember(revision) { mutableIntStateOf(0) }
     var chatMode by remember { mutableStateOf<String?>(null) }
+    var journalDay by remember { mutableStateOf<String?>(null) }
     var reportPeriod by remember { mutableStateOf<String?>(null) }
     var reportScope by remember { mutableStateOf("physical") }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -145,6 +151,8 @@ private fun MoriApp(container: AppContainer) {
         pending = req
         if (container.dataSource == DataSource.DEMO) {
             repo.completeOnboarding(req.name, req.skipped, req.draft)
+            // 第 06 轮：Demo 也保存结构化答案（未答项留空），与真实模式同一数据形态
+            repo.submitOnboardingAnswers(req.answers)
             container.store.displayName = req.name
             ui = SessionUi.Ready(container.store.demoUserId, req.name)
             return
@@ -162,7 +170,14 @@ private fun MoriApp(container: AppContainer) {
             is ServiceResult.Ok -> {
                 // token 到手后才继续；失败不写入 store，避免留下"半认证"状态
                 ui = SessionUi.Working("正在保存首次设置…", "POST /v1/onboarding")
-                when (val done = repo.completeOnboarding(req.name, req.skipped, req.draft)) {
+                // 第 06 轮：按公共合同提交真实选择（兴趣/科研/压力/运动/身高体重），未答留空。
+                // ApiRepository 的实现会带 Bearer 并如实返回失败。
+                val done = if (repo is com.mori.app.data.ApiRepository) {
+                    repo.completeOnboardingWithAnswers(req.answers, req.name, req.draft)
+                } else {
+                    repo.submitOnboardingAnswers(req.answers)
+                }
+                when (done) {
                     is ServiceResult.Ok -> {
                         val acc = done.data.copy(token = created.data.token)
                         container.saveApiAccount(acc)
@@ -213,7 +228,9 @@ private fun MoriApp(container: AppContainer) {
         SessionUi.NeedOnboarding -> OnboardingScreen(
             initialDisplayName = container.store.displayName,
             realMode = source == DataSource.API,
-            onFinish = { name, skipped, draft -> start { submitOnboarding(OnboardingRequest(name, skipped, draft)) } }
+            onFinish = { name, skipped, draft, answers ->
+                start { submitOnboarding(OnboardingRequest(name, skipped, draft, answers)) }
+            }
         )
         is SessionUi.Working -> SessionLoadingScreen(state.message, state.detail) {
             job?.cancel()
@@ -251,6 +268,11 @@ private fun MoriApp(container: AppContainer) {
                     mode = chatMode!!,
                     onBack = { chatMode = null },
                     onConfirmTask = { confirmTask(it) },
+                    onOpenJournal = { day ->
+                        journalDay = day
+                        tab = 2
+                        chatMode = null
+                    },
                     onStatus = { toast = it }
                 )
             } else if (reportPeriod != null) {
@@ -300,8 +322,8 @@ private fun MoriApp(container: AppContainer) {
                                 dataSource = source
                             )
                             1 -> ExploreScreen(repo)
-                            2 -> DiaryScreen(repo, onOpenChat = { chatMode = it })
-                            3 -> RoomScreen()
+                            2 -> DiaryScreen(repo, journalDay, onDayChange = { journalDay = it }, onOpenChat = { chatMode = it })
+                            3 -> RoomScreen(repo, accountId)
                             4 -> ProfileScreen(
                                 accountName = state.name,
                                 onOpenReport = { period, scope -> reportPeriod = period; reportScope = scope },

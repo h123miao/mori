@@ -41,6 +41,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -96,6 +98,7 @@ fun ChatScreen(
     mode: String,
     onBack: () -> Unit,
     onConfirmTask: (String) -> Unit,
+    onOpenJournal: (String) -> Unit = {},
     onStatus: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -111,6 +114,9 @@ fun ChatScreen(
     var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var shareSummary by remember { mutableStateOf<String?>(null) }
     var shareWearable by remember(accountId, mode) { mutableStateOf(false) }
+    var journalAnchor by remember(accountId, mode) { mutableStateOf<String?>(null) }
+    var generatingJournal by remember { mutableStateOf(false) }
+    var journalError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
     val isPrivate = mode == "physical" || mode == "psychological"
@@ -123,16 +129,25 @@ fun ChatScreen(
 
     var speechReady by remember { mutableStateOf(false) }
     var utteranceId by remember { mutableStateOf<String?>(null) }
+    // 第 06 轮：普通话播报的真实状态码，用于复现/取证第五轮 -7 错误
+    var ttsStatus by remember { mutableStateOf("未初始化") }
     val tts = remember {
-        TextToSpeech(context) { status -> scope.launch { speechReady = status == TextToSpeech.SUCCESS } }
+        TextToSpeech(context) { status ->
+            scope.launch {
+                speechReady = status == TextToSpeech.SUCCESS
+                ttsStatus = if (status == TextToSpeech.SUCCESS) "引擎就绪"
+                    else "引擎初始化失败（code=$status）"
+            }
+        }
     }
     DisposableEffect(tts) {
-        fun finish(id: String?, failed: Boolean) {
+        fun finish(id: String?, failed: Boolean, code: Int? = null) {
             scope.launch {
                 if (id != utteranceId) return@launch
                 utteranceId = null
                 voice = voice.copy(replyPlaying = false)
-                onStatus(if (failed) "播报失败，请检查系统语音设置" else "播报完成")
+                ttsStatus = if (failed) "播报失败（code=$code）" else "播报完成"
+                onStatus(if (failed) "普通话播报失败 code=$code（引擎缺中文数据？可换引擎或装语音包）" else "播报完成")
             }
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -141,8 +156,8 @@ fun ChatScreen(
             }
             override fun onDone(id: String?) = finish(id, false)
             @Deprecated("Android TTS legacy callback")
-            override fun onError(id: String?) = finish(id, true)
-            override fun onError(id: String?, errorCode: Int) = finish(id, true)
+            override fun onError(id: String?) = finish(id, true, TextToSpeech.ERROR)
+            override fun onError(id: String?, errorCode: Int) = finish(id, true, errorCode)
         })
         onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
     }
@@ -176,6 +191,10 @@ fun ChatScreen(
                 error = null
                 shareWearable = false
                 r.notice?.let(onStatus)
+                if (isPrivate && r.journalAnchorId != null) {
+                    journalError = null
+                    journalAnchor = r.journalAnchorId
+                }
             }
             is ServiceResult.Err -> {
                 messages = before           // 失败回滚，不留下未送达的气泡
@@ -270,19 +289,65 @@ fun ChatScreen(
             voice = voice.copy(replyPlaying = false)
             return
         }
-        if (!speechReady || tts.setLanguage(Locale.SIMPLIFIED_CHINESE) < TextToSpeech.LANG_AVAILABLE) {
-            onStatus("普通话播报引擎不可用，请检查系统文字转语音设置")
+        if (!speechReady) {
+            ttsStatus = "引擎未就绪（code 见初始化）"
+            onStatus("普通话播报引擎未就绪：$ttsStatus")
+            return
+        }
+        // setLanguage 返回 LANG_MISSING_DATA(-2) 或 LANG_NOT_SUPPORTED(-1) 时，普通话不可用。
+        // 记录具体返回码，作为第五轮 -7 类错误的复现证据。
+        val langResult = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        if (langResult < TextToSpeech.LANG_AVAILABLE) {
+            ttsStatus = when (langResult) {
+                TextToSpeech.LANG_MISSING_DATA -> "普通话数据缺失（LANG_MISSING_DATA=-2）"
+                TextToSpeech.LANG_NOT_SUPPORTED -> "引擎不支持普通话（LANG_NOT_SUPPORTED=-1）"
+                else -> "普通话不可用（code=$langResult）"
+            }
+            onStatus("普通话播报不可用：$ttsStatus · 请在系统设置安装中文语音数据或更换引擎")
             return
         }
         val reply = messages.lastOrNull { it.speaker != "user" } ?: return
         val id = "mori-${System.currentTimeMillis()}"
         utteranceId = id
-        if (tts.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+        val speakResult = tts.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, id)
+        if (speakResult == TextToSpeech.SUCCESS) {
             voice = voice.copy(replyPlaying = true)
+            ttsStatus = "播报中（speak=SUCCESS）"
         } else {
+            // speak 返回 ERROR(-1) 时通过 onError(id, code) 拿到引擎真实码（如 -7）并显示
             utteranceId = null
-            onStatus("回复播报未能启动")
+            ttsStatus = "播报启动失败（speak=$speakResult，等待引擎错误码）"
+            onStatus("回复播报未能启动（speak=$speakResult）：$ttsStatus")
         }
+    }
+
+    journalAnchor?.let { anchor ->
+        AlertDialog(
+            onDismissRequest = { if (!generatingJournal) journalAnchor = null },
+            title = { Text("是否一键生成日记？") },
+            text = { Text(journalError ?: "把这次私聊整理成摘要、感受、待办和搭子留言，保存到日记。") },
+            confirmButton = {
+                TextButton(enabled = !generatingJournal, onClick = {
+                    generatingJournal = true
+                    scope.launch {
+                        try {
+                            when (val result = repo.generateJournal(accountId, mode, anchor)) {
+                                is ServiceResult.Ok -> {
+                                    journalAnchor = null
+                                    onOpenJournal(result.data.day)
+                                }
+                                is ServiceResult.Err -> journalError = result.message
+                            }
+                        } finally {
+                            generatingJournal = false
+                        }
+                    }
+                }) { Text(if (generatingJournal) "正在生成…" else "一键生成") }
+            },
+            dismissButton = {
+                TextButton(enabled = !generatingJournal, onClick = { journalAnchor = null }) { Text("暂不") }
+            }
+        )
     }
 
     Scaffold(
@@ -425,7 +490,8 @@ fun ChatScreen(
                         startRecording()
                     },
                     onSpeakReply = { speakReply() },
-                    hasReply = messages.any { it.speaker != "user" }
+                    hasReply = messages.any { it.speaker != "user" },
+                    ttsStatus = ttsStatus
                 )
             } else {
                 Text("旁观窗口只显示两位搭子的气泡，可暂停或换主题；摘要来自独立授权。",
@@ -602,7 +668,8 @@ private fun VoiceAndInputBar(
     onTranscriptChange: (String) -> Unit,
     onDiscardTranscript: () -> Unit,
     onSpeakReply: () -> Unit,
-    hasReply: Boolean
+    hasReply: Boolean,
+    ttsStatus: String = ""
 ) {
     Column(Modifier.fillMaxWidth().background(CreamCard)
         .border(1.dp, LineColor, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
@@ -682,6 +749,12 @@ private fun VoiceAndInputBar(
                 Text(if (voice.replyPlaying) "停止播报" else "▶ 播放回复", fontSize = 10.sp, color = DeepGreen,
                     modifier = Modifier.clickable { onSpeakReply() })
             }
+        }
+        // 第 06 轮：普通话播报状态码取证（复现第五轮 -7）
+        if (ttsStatus.isNotBlank() && ttsStatus != "引擎就绪") {
+            Spacer(Modifier.height(2.dp))
+            Text("播报状态：$ttsStatus", fontSize = 10.sp,
+                color = if (ttsStatus.contains("失败") || ttsStatus.contains("不可用") || ttsStatus.contains("缺失")) WarmOrange else MutedInk)
         }
     }
 }

@@ -164,6 +164,25 @@ class Fact(BaseModel):
     value: str = Field(max_length=300)
     source: SourceType
     day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    # Optional previous authorized reading. When present and different from
+    # `value`, the physical companion may ask about the change — never conclude.
+    previous_value: Optional[str] = Field(default=None, max_length=300)
+
+
+class BackgroundReading(BaseModel):
+    """Wearable background reading assembled by the business layer.
+
+    Only authoritative metric keys are accepted; vendor-only emotion/stress
+    fields are never inferred here. The model may ask about a change but may
+    not turn it into a health conclusion.
+    """
+
+    metric_key: str = Field(min_length=1, max_length=60)
+    value: Optional[str] = Field(default=None, max_length=120)
+    unit: Optional[str] = Field(default=None, max_length=40)
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    source: str = Field(default="wearable", max_length=60)
+    source_name: Optional[str] = Field(default=None, max_length=80)
 
 
 class MemoryItem(BaseModel):
@@ -182,6 +201,9 @@ class MemoryItem(BaseModel):
     recency_weight: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     pinned: bool = False
     relevance: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Tombstone supplied by the business layer. A deleted item is never
+    # retrieved, even if a stale copy still appears in a legacy memory list.
+    deleted: bool = False
 
 
 class TaskObject(BaseModel):
@@ -220,7 +242,11 @@ class TurnContext(BaseModel):
     recent_messages: list[dict] = Field(default_factory=list, max_length=50)
     approved_memory: list[str] = Field(default_factory=list, max_length=50)
     authorized_summary: Optional[str] = Field(default=None, max_length=2000)
+    # The business layer sets this when the user withdraws a previously shared
+    # summary. Any cached copy must then be treated as absent.
+    withdrawn_summary: bool = False
     facts: list[Fact] = Field(default_factory=list, max_length=100)
+    background_readings: list[BackgroundReading] = Field(default_factory=list, max_length=50)
     open_tasks: list[TaskObject] = Field(default_factory=list, max_length=50)
     topic_candidates: list[TopicCandidate] = Field(default_factory=list, max_length=50)
     # Round-1 additions
@@ -247,7 +273,13 @@ class TurnRequest(BaseModel):
     topic: Optional[Topic] = None
     image_base64: Optional[str] = Field(default=None, max_length=8_000_000)
     image_mime: Optional[str] = Field(default=None, max_length=80)
+    # Real audio payload only. A text message containing words such as
+    # "语音回放" must never be treated as an audio input.
+    audio_base64: Optional[str] = Field(default=None, max_length=8_000_000)
+    audio_mime: Optional[str] = Field(default=None, max_length=80)
     personas: list[Persona] = Field(min_length=1, max_length=2)
+    # Keys may be "physical" / "psychological" or "shared" / "default" for a
+    # credential shared by both roles (DeepSeek by default in this round).
     provider_configs: dict[str, ProviderConfig] = Field(default_factory=dict)
     context: TurnContext
     # A topic candidate may also be selected by its reviewed index.
@@ -283,6 +315,10 @@ class ModelMessage(BaseModel):
     mood: Mood = Mood.neutral
     topic_id: Optional[str] = None
     topic_demo: Optional[bool] = None  # 示例/实时 明确区分，供前端标注
+    # When the second companion continues the first one's shareable statement
+    # in the same round, this points at the speaker being replied to. The
+    # Android client uses it to render an independent bubble with a reply cue.
+    reply_to: Optional[str] = None
 
 
 class MoodTag(BaseModel):
@@ -318,6 +354,8 @@ class TurnResponse(BaseModel):
     usecase: Usecase = Usecase.general
     mood_tags: list[MoodTag] = Field(default_factory=list)
     degraded_reason: Optional[str] = None
+    # Media actually received by this service, never inferred from text words.
+    received_media: Literal["text", "image", "audio"] = "text"
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +431,8 @@ class BookChapter(BaseModel):
     key_facts: list[str] = Field(default_factory=list)
     status: Literal["pending", "done", "failed"] = "pending"
     retry_count: int = 0
+    # Stable error code only. Never stores credentials or private text.
+    error: Optional[str] = Field(default=None, max_length=80)
 
 
 class BookState(BaseModel):
@@ -407,6 +447,9 @@ class BookState(BaseModel):
     important_people: list[ImportantPerson] = Field(default_factory=list)
     chapters: list[BookChapter] = Field(default_factory=list)
     updated_at: str = ""
+    last_error: Optional[str] = Field(default=None, max_length=80)
+    # Model identifier recorded for acceptance evidence; never a key.
+    model_used: Optional[str] = Field(default=None, max_length=120)
 
 
 class BookGenerateRequest(BaseModel):
@@ -452,6 +495,7 @@ class TranscribeResponse(BaseModel):
     mode_used: Literal["mock", "live", "local"]
     draft: bool = True  # user must be able to correct before sending
     note: str = ""
+    locale: str = "zh-CN"  # simplified Mandarin, agreed with the Android client
 
 
 class SynthesizeRequest(BaseModel):
@@ -466,6 +510,10 @@ class SynthesizeResponse(BaseModel):
     audio_mime: str = "audio/mpeg"
     mode_used: Literal["mock", "live"]
     note: str
+    # Playable contract: the Android system Mandarin TTS reads this text when
+    # audio_base64 is absent. Plain simplified Chinese, no SSML, <=4000 chars.
+    speech_text: str = ""
+    locale: str = "zh-CN"
 
 
 class VisionAnalyzeRequest(BaseModel):

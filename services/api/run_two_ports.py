@@ -90,7 +90,7 @@ def main() -> int:
             stub_meta = probe.get(f"http://127.0.0.1:{STUB_PORT}/version").json()
             biz_meta = probe.get(f"http://127.0.0.1:{BUSY_PORT}/v1/version").json()
         evidence = (
-            "# ===== 第 02 轮双端口联调运行期证据 =====\n"
+            "# ===== 第 06 轮双端口联调运行期证据 =====\n"
             f"# verified_date={clock_date()} clock_override={NOW}\n"
             f"# python_binary={sys.executable}\n"
             f"# business_port={BUSY_PORT} source=services/api/app version={biz_meta.get('version')} round={biz_meta.get('round')}\n"

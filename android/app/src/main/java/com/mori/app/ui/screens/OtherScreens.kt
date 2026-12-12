@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.mori.app.data.Companion
 import com.mori.app.data.DiaryEntry
 import com.mori.app.data.MoriRepository
+import com.mori.app.data.RoomState
 import com.mori.app.data.ServiceResult
 import com.mori.app.ui.components.DemoBadge
 import com.mori.app.ui.components.SectionTitle
@@ -68,6 +69,19 @@ fun ExploreScreen(repo: MoriRepository) {
 
     LaunchedEffect(Unit) {
         when (val r = repo.getCompanions()) { is ServiceResult.Ok -> companions = r.data; else -> {} }
+        // 第 06 轮：用专用端点 GET /v1/companions/{role}/book 刷新两位搭子的人生书进度/失败态
+        companions.forEach { c ->
+            when (val b = repo.getBook(c.role)) {
+                is ServiceResult.Ok -> companions = companions.map { item ->
+                    if (item.role == c.role) item.copy(
+                        bookStatus = b.data.status, bookProgress = b.data.progress,
+                        bookChapters = b.data.chapters, bookMaxAge = b.data.maxAge,
+                        bookUpdatedAt = b.data.verifiedDate
+                    ) else item
+                }
+                else -> {}
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
@@ -184,18 +198,23 @@ fun ExploreScreen(repo: MoriRepository) {
 }
 
 @Composable
-fun DiaryScreen(repo: MoriRepository, onOpenChat: (String) -> Unit) {
+fun EarlierDiaries(repo: MoriRepository, onOpenChat: (String) -> Unit, onBack: () -> Unit) {
     var kind by remember { mutableStateOf("ai") }
     var mine by remember { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<DiaryEntry>>(emptyList()) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editBody by remember { mutableStateOf("") }
+    var editHint by remember { mutableStateOf<String?>(null) }
+    val editScope = rememberCoroutineScope()
 
-    LaunchedEffect(kind) {
+    suspend fun reloadDiaries() {
         when (val r = repo.getDiaries(kind)) { is ServiceResult.Ok -> entries = r.data; else -> {} }
     }
+    LaunchedEffect(kind) { reloadDiaries() }
 
     Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
-        Text("日记", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Text("‹ 返回月历", color = DeepGreen, modifier = Modifier.clickable(onClick = onBack).padding(8.dp))
         Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("ai" to "AI 日记", "physical" to "生理手账", "psychological" to "心理手账").forEach { (k, label) ->
@@ -238,14 +257,43 @@ fun DiaryScreen(repo: MoriRepository, onOpenChat: (String) -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text("分类：$originLabel${if (e.role != null) " · ${e.role}" else ""}", fontSize = 11.sp, color = MintText)
                 Spacer(Modifier.height(8.dp))
-                Text(e.body, fontSize = 13.sp, color = MutedInk)
+                if (editingId == e.id) {
+                    OutlinedTextField(value = editBody, onValueChange = { editBody = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 4, label = { Text("编辑第一章") })
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("保存", fontSize = 12.sp, color = DeepGreen, modifier = Modifier.clickable {
+                            editScope.launch {
+                                when (val r = repo.updateDiary(e.id, null, editBody)) {
+                                    is ServiceResult.Ok -> { editingId = null; editHint = "已保存，重开后仍可读取"; reloadDiaries() }
+                                    is ServiceResult.Err -> editHint = "保存失败：${r.message}"
+                                }
+                            }
+                        })
+                        Text("取消", fontSize = 12.sp, color = MutedInk, modifier = Modifier.clickable { editingId = null })
+                    }
+                } else {
+                    Text(e.body, fontSize = 13.sp, color = MutedInk)
+                }
                 Spacer(Modifier.height(8.dp))
-                Text(if (e.readonly) "只读 · ${e.day}" else "状态 ${e.status} · ${e.day}", fontSize = 11.sp, color = MintText)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (e.readonly) "只读 · ${e.day}" else "状态 ${e.status} · ${e.day}",
+                        fontSize = 11.sp, color = MintText, modifier = Modifier.weight(1f))
+                    // 第 06 轮：本人记录可编辑；AI 总结与角色虚构日记保持只读
+                    if (!e.readonly && e.origin == "user") {
+                        Text("编辑", fontSize = 11.sp, color = DeepGreen, modifier = Modifier.clickable {
+                            editingId = e.id; editBody = e.body; editHint = null
+                        })
+                    }
+                }
+                if (editHint != null && editingId != e.id) {
+                    Spacer(Modifier.height(4.dp)); Text(editHint!!, fontSize = 10.sp, color = MintText)
+                }
             }
             Spacer(Modifier.height(10.dp))
         }
         Spacer(Modifier.height(8.dp))
-        Button(onClick = { onOpenChat(kind) }, Modifier.fillMaxWidth(),
+        Button(onClick = { onOpenChat(if (kind == "ai") "psychological" else kind) }, Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = DeepGreen), shape = RoundedCornerShape(12.dp)) {
             Text("通过对话生成日记")
         }
@@ -254,68 +302,108 @@ fun DiaryScreen(repo: MoriRepository, onOpenChat: (String) -> Unit) {
 }
 
 @Composable
-fun RoomScreen() {
-    var mood by remember { mutableStateOf("neutral") }
+fun RoomScreen(repo: MoriRepository, accountId: String) {
+    var state by remember { mutableStateOf(RoomState()) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val faces = mapOf("neutral" to "◡", "happy" to "☺", "angry" to "◕")
+    val gifs = mapOf("neutral" to "▤", "happy" to "✦", "angry" to "◈") // 情绪 GIF 占位图形
+
+    suspend fun persist(next: RoomState) {
+        when (val r = repo.updateRoom(accountId, next)) {
+            is ServiceResult.Ok -> { state = r.data; hint = null }
+            is ServiceResult.Err -> hint = "换装未保存：${r.message}"
+        }
+    }
+    LaunchedEffect(accountId, repo) {
+        when (val r = repo.getRoom(accountId)) { is ServiceResult.Ok -> state = r.data; else -> {} }
+    }
 
     Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("小家", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
         Spacer(Modifier.height(4.dp))
-        DemoBadge("动图等待资源包 · 当前为已标记占位状态")
+        DemoBadge(if (state.exampleAssets) "两位搭子独立换装/情绪 GIF 为已标记示例素材 · 真机资源包待补" else "真实服务 · 换装与情绪已同步")
         Spacer(Modifier.height(18.dp))
+
+        // 两位搭子各自独立的形象与情绪
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            RoomCharacter("阿衡", faces[mood] ?: "◡", DeepGreen, PaleGreen, Modifier.weight(1f))
-            RoomCharacter("小栖", faces[mood] ?: "◡", WarmOrange, PaleOrange, Modifier.weight(1f))
+            RoomCharacter("阿衡 · ${state.physicalOutfit}", faces[state.physicalEmotion] ?: "◡",
+                gifs[state.physicalEmotion] ?: "▤", DeepGreen, PaleGreen, Modifier.weight(1f))
+            RoomCharacter("小栖 · ${state.psychologicalOutfit}", faces[state.psychologicalEmotion] ?: "◡",
+                gifs[state.psychologicalEmotion] ?: "✦", WarmOrange, PaleOrange, Modifier.weight(1f))
         }
         Spacer(Modifier.height(20.dp))
-        SectionTitle("表情状态（占位可切换）")
+
+        SectionTitle("阿衡 · 换装与情绪（独立）")
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("neutral", "happy", "angry").forEach { m ->
-                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(if (mood == m) DeepGreen else CreamCard)
-                    .clickable { mood = m }.padding(horizontal = 16.dp, vertical = 9.dp)) {
-                    Text(m, fontSize = 12.sp, color = if (mood == m) Color.White else Ink)
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-        SectionTitle("形象库与试穿")
+        RoomControls(state.physicalOutfit, state.physicalEmotion, DeepGreen,
+            onOutfit = { scope.launch { persist(state.copy(physicalOutfit = it)) } },
+            onEmotion = { scope.launch { persist(state.copy(physicalEmotion = it)) } })
+        Spacer(Modifier.height(16.dp))
+
+        SectionTitle("小栖 · 换装与情绪（独立）")
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("日常", "运动", "读书").forEach {
-                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(CreamCard)
-                    .border(1.dp, LineColor, RoundedCornerShape(10.dp)).clickable { }
-                    .padding(horizontal = 14.dp, vertical = 9.dp)) { Text(it, fontSize = 12.sp, color = Ink) }
-            }
-        }
+        RoomControls(state.psychologicalOutfit, state.psychologicalEmotion, WarmOrange,
+            onOutfit = { scope.launch { persist(state.copy(psychologicalOutfit = it)) } },
+            onEmotion = { scope.launch { persist(state.copy(psychologicalEmotion = it)) } })
         Spacer(Modifier.height(20.dp))
+
+        // 旁观发言气泡：来自两位搭子各自的旁观窗口，不混入私聊原文
+        SectionTitle("旁观发言气泡（仅每轮公开发言）")
+        Spacer(Modifier.height(10.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
             .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
             Text("阿衡", fontSize = 12.sp, color = MintText)
-            Text("我们散步回来啦，今天步数不错。", fontSize = 14.sp, color = Ink)
+            Text(state.physicalBubble.ifBlank { "（本轮尚无公开发言）" }, fontSize = 14.sp, color = Ink)
         }
         Spacer(Modifier.height(10.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
             .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
             Text("小栖", fontSize = 12.sp, color = WarmOrange)
-            Text("我也看到啦，要不要记进日记？", fontSize = 14.sp, color = Ink)
+            Text(state.psychologicalBubble.ifBlank { "（本轮尚无公开发言）" }, fontSize = 14.sp, color = Ink)
         }
+        hint?.let { Spacer(Modifier.height(8.dp)); Text(it, fontSize = 11.sp, color = WarmOrange) }
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun RoomCharacter(name: String, face: String, color: Color, bg: Color, modifier: Modifier) {
+private fun RoomControls(outfit: String, emotion: String, accent: Color,
+                         onOutfit: (String) -> Unit, onEmotion: (String) -> Unit) {
+    Text("换装", fontSize = 12.sp, color = MutedInk)
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("日常", "运动", "读书").forEach { o ->
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(if (outfit == o) accent else CreamCard)
+                .clickable { onOutfit(o) }.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                Text(o, fontSize = 12.sp, color = if (outfit == o) Color.White else Ink)
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text("情绪 GIF（示例）", fontSize = 12.sp, color = MutedInk)
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("neutral", "happy", "angry").forEach { m ->
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(if (emotion == m) accent else CreamCard)
+                .clickable { onEmotion(m) }.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                Text(m, fontSize = 12.sp, color = if (emotion == m) Color.White else Ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomCharacter(name: String, face: String, gif: String, color: Color, bg: Color, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(bg).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(84.dp).clip(CircleShape).background(color.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
             Text(face, fontSize = 40.sp, color = color)
         }
         Spacer(Modifier.height(10.dp))
-        Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+        Text(name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         Spacer(Modifier.height(4.dp))
-        Text("状态：${if (face == "☺") "happy" else if (face == "◕") "angry" else "neutral"}",
-            fontSize = 11.sp, color = MutedInk)
+        Text("情绪 $gif", fontSize = 11.sp, color = MutedInk)
     }
 }

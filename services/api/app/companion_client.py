@@ -230,6 +230,24 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
         return mock_summary(payload)
 
 
+def journal(payload: dict[str, Any]) -> dict[str, Any]:
+    config = payload.get("provider_config") or {}
+    if not _url() and config.get("provider_id", "mock") == "mock":
+        return {
+            "summary": "\n".join(payload["notes"])[:2000], "feelings": "", "todos": [],
+            "companion_message": "这些是你刚才分享的事情。等你想聊时，我还在。", "mode_used": "mock",
+        }
+    try:
+        response = _post("/internal/v1/journal", payload)
+        response.raise_for_status()
+        result = response.json()
+        if config.get("provider_id") == "deepseek" and result.get("mode_used") != "live":
+            raise RuntimeError("live journal required")
+        return result
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError("journal provider unavailable") from exc
+
+
 def model_test(payload: dict[str, Any]) -> dict[str, Any]:
     if not _url():
         return mock_model_test(payload)
@@ -274,3 +292,79 @@ def transcribe(payload: dict[str, Any]) -> dict[str, Any]:
     if data.get("mode_used") == "mock":
         data["text"] = "【示例转写】" + (data.get("text") or "我想记录刚才的感受。")
     return data
+
+
+# ---------- 第六轮：断点人生书 / 语音播报桥接 ----------
+
+def _mock_book_state(payload: dict[str, Any]) -> dict[str, Any]:
+    """8001 不可用时的确定性断点书替身：逐龄摘要、断点 next_age，正文不返回给 App。"""
+    role = payload.get("role", "physical")
+    name = payload.get("name", "搭子")
+    max_age = int(payload.get("max_age", 18))
+    target_chars = int(payload.get("target_chars", 60000))
+    chapters = [
+        {
+            "age": age, "title": f"{age}岁：和{name}一起记住的一天",
+            "summary": "本地 mock 逐龄摘要，未使用任何真实个人信息。",
+            "status": "pending", "chars": 0,
+        }
+        for age in range(1, max_age + 1)
+    ]
+    return {
+        "book_id": f"mockbook-{role}-{max_age}-{target_chars}",
+        "role": role, "status": "draft", "next_age": 1,
+        "total_chars": 0, "target_chars": target_chars,
+        "chapters": chapters, "mode_used": "mock",
+    }
+
+
+def book_start(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return _mock_book_state(payload)
+    try:
+        response = _post("/internal/v1/book/start", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:  # 上游不可用 -> mock 降级，不假装 live
+        result = _mock_book_state(payload)
+        result["mode_used"] = "mock"
+        result["notice"] = f"上游模型服务不可用，人生书本地 mock 生成（{type(exc).__name__}）。"
+        return result
+
+
+def book_continue(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return _mock_book_state(payload)
+    try:
+        response = _post("/internal/v1/book/generate", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        result = _mock_book_state(payload)
+        result["mode_used"] = "mock"
+        result["notice"] = f"上游模型服务不可用，续写本地 mock（{type(exc).__name__}）。"
+        return result
+
+
+def synthesize(payload: dict[str, Any]) -> dict[str, Any]:
+    text = (payload.get("text") or "").strip()
+    if not _url():
+        return {
+            "audio_base64": None, "audio_mime": "audio/mpeg", "mode_used": "mock",
+            "note": f"本地 mock：普通话播报未生成音频（{len(text)} 字）。配置 8001 后可复验实际发声。",
+        }
+    try:
+        response = _post("/internal/v1/synthesize", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        return {
+            "audio_base64": None, "audio_mime": "audio/mpeg", "mode_used": "mock",
+            "note": f"上游不可用，播报降级 mock（{type(exc).__name__}）：未生成音频。",
+        }

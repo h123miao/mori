@@ -116,7 +116,7 @@ class SessionStore(context: Context) : DemoPersistence {
     fun clearDemoProgress() {
         prefs.edit()
             .remove("demo.onboarding_complete").remove("demo.onboarding_skipped")
-            .remove("demo.first_chapter").remove("demo.conversations").remove("demo.tasks")
+            .remove("demo.first_chapter").remove("demo.conversations").remove("demo.tasks").remove("demo.journal")
             .apply()
     }
 
@@ -133,6 +133,10 @@ class SessionStore(context: Context) : DemoPersistence {
     override var tasksJson: String?
         get() = demoTasks
         set(v) { demoTasks = v }
+
+    override var journalJson: String?
+        get() = prefs.getString("demo.journal", null)
+        set(v) { prefs.edit().putString("demo.journal", v).apply() }
 
     override var watchPaused: Boolean
         get() = demoWatchPaused

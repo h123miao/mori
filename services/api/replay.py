@@ -26,8 +26,8 @@ import httpx
 # 回放脚本是自包含的验收工具：只通过 HTTP 调用服务，不 import app。
 # 这样即使单独把本文件拷到干净机器、cwd 不是 services/api，也能直接运行。
 # 版本元数据在脚本内声明，并通过 GET /v1/version 与线上服务核对（不一致会在日志里标注）。
-ROUND = "round2-fix"
-SCRIPT_VERSION = "1.2.0"
+ROUND = "round6/api"
+SCRIPT_VERSION = "1.3.0"
 COMPANION_SERVICE_VERSION = "0.2.0"
 COMPANION_SERVICE_PROVIDER = "mock"
 
@@ -81,7 +81,9 @@ def show(name: str, response: httpx.Response, expect: int = 200) -> dict:
     ok = response.status_code == expect
     results.append((name, ok, f"HTTP {response.status_code}"))
     print(f"\n### {name} -> {response.status_code}")
-    print(json.dumps(body, ensure_ascii=False, indent=2)[:2200])
+    # 逐行去尾随空白，保证生成的共享日志通过 git diff --check。
+    text = "\n".join(line.rstrip() for line in json.dumps(body, ensure_ascii=False, indent=2).splitlines())
+    print(text[:2200].rstrip())
     if not ok:
         print(f"!! 期望 HTTP {expect}，实际 {response.status_code}")
     return body if isinstance(body, dict) else {}
@@ -467,6 +469,116 @@ def main() -> int:
         ))
         check("App 恢复 chat 记忆成功", and_restore.get("state") == "restored")
 
+        # ===== 第 06 轮：断点人生书 / 语音桥接 / 热点与小家 / 安卓兼容 =====
+        print("\n===== 第 06 轮新增：断点书与语音桥接 =====")
+        compat_health = show("GET /health（安卓 ping 别名）", client.get("/health"))
+        check("安卓 ping 别名可用", compat_health.get("status") == "ok")
+
+        no_start = show("POST /v1/companions/physical/book/continue（未 start 应 409）", client.post(
+            "/v1/companions/physical/book/continue", json={"max_chapters": 2}, headers=auth
+        ), expect=409)
+        check("未 start 不能 continue", no_start.get("error", {}).get("code") == "book_not_started")
+
+        book_start = show("POST /v1/companions/physical/book/start（断点启动）", client.post(
+            "/v1/companions/physical/book/start",
+            json={"max_age": 18, "target_chars": 60000}, headers=auth,
+        ))
+        check("人生书归属绑定当前账户",
+              book_start.get("owner_user_id") is not None and book_start.get("book_id"))
+        check("手机只收逐龄摘要（无正文）", bool(book_start.get("chapters")) and all(
+            "text" not in c and "key_facts" not in c for c in book_start.get("chapters", [])
+        ))
+        book_start_again = show("POST /v1/companions/physical/book/start（幂等重试）", client.post(
+            "/v1/companions/physical/book/start",
+            json={"max_age": 18, "target_chars": 60000}, headers=auth,
+        ))
+        check("重复 start 幂等", book_start_again.get("book_id") == book_start.get("book_id")
+              and book_start_again.get("next_age") == book_start.get("next_age"))
+        book_progress = show("GET /v1/companions/physical/book/progress", client.get(
+            "/v1/companions/physical/book/progress", headers=auth
+        ))
+        check("进度查询一致", book_progress.get("book_id") == book_start.get("book_id"))
+        book_continue = show("POST /v1/companions/physical/book/continue（断点续写）", client.post(
+            "/v1/companions/physical/book/continue", json={"max_chapters": 2}, headers=auth
+        ))
+        check("断点续写推进", book_continue.get("next_age", 0) >= book_start.get("next_age", 0))
+        companions_r6 = show("GET /v1/companions（安卓进度字段）", client.get(
+            "/v1/companions", headers=auth
+        ))
+        check("Companion 含安卓进度字段", all(
+            "book_progress" in c and "book_updated_at" in c and "book_max_age" in c
+            for c in companions_r6.get("items", [])
+        ))
+
+        synth = show("POST /v1/voice/synthesize（普通话播报）", client.post(
+            "/v1/voice/synthesize",
+            json={"text": "今天感觉怎么样", "role": "psychological", "voice": "zh-CN"}, headers=auth,
+        ))
+        check("播报返回模式与说明", synth.get("mode_used") in ("mock", "live") and bool(synth.get("note")))
+        transcript = show("POST /v1/voice/transcribe（转写草稿，凭据脱敏）", client.post(
+            "/v1/voice/transcribe", data={"role": "psychological"},
+            files={"audio": ("voice.wav", b"RIFFfake-wav-header", "audio/wav")}, headers=auth,
+        ))
+        check("转写草稿未确认", bool(transcript.get("id")) and transcript.get("confirmed") is False)
+        confirmed = show("POST /v1/voice/transcript/confirm（确认后进入聊天）", client.post(
+            "/v1/voice/transcript/confirm",
+            json={"transcript_id": transcript.get("id"), "request_id": f"r6-tr-{RUN_ID}",
+                  "mode": "psychological"}, headers=auth,
+        ))
+        check("确认后草稿进入聊天", confirmed.get("state") == "confirmed")
+        dup_confirm = show("POST /v1/voice/transcript/confirm（重复确认应 409）", client.post(
+            "/v1/voice/transcript/confirm",
+            json={"transcript_id": transcript.get("id"), "request_id": f"r6-tr2-{RUN_ID}",
+                  "mode": "psychological"}, headers=auth,
+        ), expect=409)
+        check("重复确认草稿被拒", dup_confirm.get("error", {}).get("code") == "transcript_already_confirmed")
+
+        print("\n===== 第 06 轮新增：热点与小家 =====")
+        r6_gh = show("POST /v1/topics（GitHub 真实候选带主题）", client.post(
+            "/v1/topics",
+            json={"id": f"r6-gh-{RUN_ID}", "title": "健康记录项目", "summary": "有原链接",
+                  "source": "github", "source_name": "GitHub",
+                  "url": "https://github.com/example/health", "demo": False,
+                  "topic": "健康", "published_at": "2026-12-10"}, headers=auth,
+        ))
+        check("真实候选来源与主题可区分",
+              r6_gh.get("source_kind") == "real_github" and r6_gh.get("topic") == "健康"
+              and r6_gh.get("freshness") == "fresh")
+        r6_news = show("POST /v1/topics（新闻示例标识）", client.post(
+            "/v1/topics",
+            json={"id": f"r6-news-{RUN_ID}", "title": "要闻", "summary": "示例",
+                  "source": "news", "source_name": "示例新闻", "topic": "健康"}, headers=auth,
+        ))
+        check("新闻示例来源可区分", r6_news.get("source_kind") == "example")
+        r6_topics = show("GET /v1/topics?interest=健康（兴趣排序）", client.get(
+            "/v1/topics?interest=健康", headers=auth
+        ))
+        check("话题带来源与新鲜度标记", all(
+            "freshness" in t and "source_status" in t for t in r6_topics.get("items", [])
+        ))
+        interest_off = show("POST /v1/topics/{id}/interest（不感兴趣）", client.post(
+            f"/v1/topics/{r6_gh.get('id')}/interest", json={}, headers=auth
+        ))
+        check("不感兴趣切换生效", interest_off.get("interested") is False)
+        client.post(f"/v1/topics/{r6_gh.get('id')}/interest", json={}, headers=auth)  # 复原
+        client.post("/v1/chat/watch/turn", json={
+            "request_id": f"r6-watch-{RUN_ID}", "topic": "wellbeing",
+        }, headers=auth)
+        watch_room = show("GET /v1/room/watch（旁观气泡与情绪）", client.get(
+            "/v1/room/watch", headers=auth
+        ))
+        check("旁观气泡与情绪带来源", isinstance(watch_room.get("bubbles"), list)
+              and all(t.get("basis") in ("self_report", "wearable", "fictional", "none")
+                      for t in watch_room.get("mood_tags", [])))
+        task_move = show("POST /v1/tasks（安卓建任务）", client.post(
+            "/v1/tasks", json={"scope": "physical", "horizon": "short",
+                               "title": "改期任务", "due_date": "2026-12-10"}, headers=auth
+        ))
+        moved = show("POST /v1/tasks/{id}（安卓改期）", client.post(
+            f"/v1/tasks/{task_move.get('id')}", json={"due_date": "2026-12-15"}, headers=auth
+        ))
+        check("安卓任务改期成功", moved.get("due_date") == "2026-12-15")
+
         # 账号隔离与无模型降级
         other_response = client.post(
             "/v1/session", json={"display_name": "隔离验证", "timezone": "Asia/Shanghai"}
@@ -512,6 +624,19 @@ def main() -> int:
                 if item["payload"].get("audio_base64")
             ]
             check("8001 收到录音桥接请求", len(media_seen) >= 1)
+            book_start_seen = [
+                item for item in captured.get("items", [])
+                if item["path"] == "/internal/v1/book/start"
+            ]
+            synth_seen = [
+                item for item in captured.get("items", [])
+                if item["path"] == "/internal/v1/synthesize"
+            ]
+            check("8001 收到断点书启动请求", len(book_start_seen) >= 1)
+            check("8001 收到语音播报桥接请求", len(synth_seen) >= 1)
+            check("8001 断点书请求无凭据泄漏", all(
+                "Bearer " not in json.dumps(item, ensure_ascii=False) for item in book_start_seen
+            ))
 
     failed = [name for name, ok, _ in results if not ok]
     print("\n========== 回放汇总 ==========")

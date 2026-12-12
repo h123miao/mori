@@ -60,7 +60,9 @@ def test_replay_is_self_contained(tmp_path):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     assert result.returncode == 0, result.stdout
-    assert "round2-fix 1.2.0 0.2.0" in result.stdout
+    # 自包含性才是本用例的目的：版本常量随轮次升级，只校验三段完整输出。
+    parts = result.stdout.strip().split()
+    assert len(parts) == 3 and parts[2] == "0.2.0"
 
 
 # ---------- 2. 版本证据 ----------

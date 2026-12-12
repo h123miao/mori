@@ -31,7 +31,10 @@ data class ReportRow(
     val label: String,
     val value: String?,
     val unit: String? = null,
-    val source: String? = null
+    val source: String? = null,
+    // 第 06 轮：对齐 OpenAPI ReportRow，逐条展示观测时间与数据种类；缺失值 value=null。
+    val observedAt: String? = null,
+    val dataKind: String? = null     // measured | self_report | example | demo
 )
 
 data class ReportSection(
@@ -49,7 +52,11 @@ data class Report(
     val tasks: List<Task> = emptyList(),
     val previousTasks: List<Task> = emptyList(),
     val hasDemoData: Boolean = true,
-    val source: String = "demo"   // demo | api
+    val source: String = "demo",  // demo | api
+    // 第 06 轮：对齐 OpenAPI Report 的覆盖与示例标识
+    val coverage: Map<String, Int> = emptyMap(),
+    val hasExampleData: Boolean = false,
+    val generatedAt: String? = null
 )
 
 data class Message(
@@ -132,7 +139,12 @@ data class WearableState(
     val sourceName: String = "示例数据",
     val lastSyncAt: String? = null,
     val steps: String = "暂无记录",
-    val note: String = "模拟器/虚拟数据，真机由项目组最后实测"
+    val note: String = "模拟器/虚拟数据，真机由项目组最后实测",
+    // 第 06 轮：逐条可追溯记录（日期/来源/单位）。压力/情绪/元气仅列有来源者。
+    val records: List<WearableRecord> = emptyList(),
+    val windowStart: String? = null,
+    val windowEnd: String? = null,
+    val statusReason: String? = null
 )
 
 /** 语音/照片/热点等界面状态，带真实错误 */
@@ -154,12 +166,89 @@ data class PhotoDraft(
 
 data class ChatImage(val base64: String, val mimeType: String)
 
+// ==================== 第 06 轮新增数据结构 ====================
+
+/**
+ * 首次问答的结构化答案，按 OpenAPI OnboardingIn 公共合同提交。
+ * 未答项保持 null / 空集合——绝不填默认值冒充用户选择。
+ */
+data class OnboardingAnswers(
+    val mood: String? = null,
+    val interests: List<String> = emptyList(),
+    val researchTopics: List<String> = emptyList(),
+    val concerns: List<String> = emptyList(),
+    val emotionalPressure: String? = null,
+    val financialPressure: String? = null,
+    val favoriteSports: List<String> = emptyList(),
+    val heightCm: Double? = null,
+    val weightKg: Double? = null,
+    val sleepNote: String? = null,
+    val activityNote: String? = null
+)
+
+/**
+ * 穿戴逐条记录，对齐 OpenAPI WearableRecordIn。
+ * metricKey: steps | sleep | heart_rate | blood_oxygen | stress | mood | vitality
+ * source: wearable(手环) | demo(模拟) | manual(手工)
+ */
+data class WearableRecord(
+    val day: String,
+    val metricKey: String,
+    val value: String,
+    val unit: String = "",
+    val source: String = "demo",
+    val sourceName: String = "示例数据",
+    val externalId: String? = null
+)
+
+/** 穿戴导入结果，对齐 WearableImportOut */
+data class WearableImportResult(val accepted: Int, val updated: Int, val unchanged: Int)
+
+/** 提醒事件，对齐 ReminderOut / ReminderEventOut */
+data class Reminder(
+    val id: String,
+    val taskId: String,
+    val title: String,
+    val triggerAt: String,
+    val frequency: String = "once",
+    val status: String = "pending",
+    val note: String? = null,
+    val events: List<String> = emptyList()
+)
+
+/** 小家状态，对齐 RoomOut + 端上标注的示例素材。 */
+data class RoomState(
+    val physicalOutfit: String = "日常",
+    val psychologicalOutfit: String = "日常",
+    val physicalEmotion: String = "neutral",
+    val psychologicalEmotion: String = "neutral",
+    val physicalBubble: String = "",
+    val psychologicalBubble: String = "",
+    val exampleAssets: Boolean = true,
+    val source: String = "demo"   // demo | api
+)
+
+/** 人生书单一搭子的进度快照，对齐 GET /v1/companions/{role}/book */
+data class BookState(
+    val role: String,
+    val status: String = "empty",   // empty | generating | ready | failed
+    val progress: Int = 0,
+    val chapters: List<BookChapter> = emptyList(),
+    val maxAge: Int = 0,
+    val verifiedDate: String? = null,
+    val errorMessage: String? = null
+)
+
 /** 数据源切换状态 */
 enum class DataSource { DEMO, API }
 
 /** 统一的服务结果，真实故障不吞掉 */
 sealed class ServiceResult<out T> {
-    data class Ok<T>(val data: T, val notice: String? = null) : ServiceResult<T>()
+    data class Ok<T>(
+        val data: T,
+        val notice: String? = null,
+        val journalAnchorId: String? = null
+    ) : ServiceResult<T>()
     data class Err(val kind: Kind, val message: String) : ServiceResult<Nothing>() {
         enum class Kind { OFFLINE, HTTP, AUTH, PARSE, PERMISSION }
     }

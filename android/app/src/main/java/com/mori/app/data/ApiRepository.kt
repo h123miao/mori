@@ -94,8 +94,29 @@ class ApiRepository(
         var conn: HttpURLConnection? = null
         return try {
             if (Thread.currentThread().isInterrupted) throw InterruptedException("已取消")
-            conn = (URL(endpoint(path)).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
+            val connection = URL(endpoint(path)).openConnection() as HttpURLConnection
+            conn = connection
+            // PATCH 在部分 JVM 的 HttpURLConnection（sun 实现）会抛 ProtocolException；
+            // Android 真机的 OkHttp 实现原生支持。这里反射兜底，保证单测与真机都能发 PATCH。
+            try {
+                connection.requestMethod = method
+            } catch (_: java.net.ProtocolException) {
+                var clazz: Class<*>? = connection.javaClass
+                var patched = false
+                while (clazz != null && !patched) {
+                    try {
+                        val f = clazz.getDeclaredField("method")
+                        f.isAccessible = true
+                        f.set(connection, method)
+                        patched = true
+                    } catch (_: NoSuchFieldException) {
+                        clazz = clazz.superclass
+                    }
+                }
+                if (!patched) throw java.net.ProtocolException("无法设置 HTTP 方法 $method")
+            }
+            connection.apply {
+                instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = if (method != "GET") 65_000 else READ_TIMEOUT_MS
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -215,14 +236,40 @@ class ApiRepository(
     }
 
     override suspend fun completeOnboarding(displayName: String, skipped: Boolean, draft: String): ServiceResult<Account> {
+        // 兼容旧调用：无结构化答案时提交空数组（未答即留空，不填默认值）
+        return completeOnboardingWithAnswers(OnboardingAnswers(), displayName, draft)
+    }
+
+    /**
+     * 第 06 轮：按 OpenAPI OnboardingIn 公共合同提交首次问答的真实选择。
+     * 未答项保持 null / 空数组——服务端据此判断"未答"，不冒充用户选择。
+     */
+    suspend fun completeOnboardingWithAnswers(answers: OnboardingAnswers, displayName: String, draft: String): ServiceResult<Account> {
+        val interests = JSONArray(); answers.interests.forEach { interests.put(it) }
+        val research = JSONArray(); answers.researchTopics.forEach { research.put(it) }
+        val concerns = JSONArray(); answers.concerns.forEach { concerns.put(it) }
+        val sports = JSONArray(); answers.favoriteSports.forEach { sports.put(it) }
+        val health = JSONObject()
+        answers.heightCm?.let { health.put("height_cm", it) }
+        answers.weightKg?.let { health.put("weight_kg", it) }
+        answers.sleepNote?.let { health.put("sleep_note", it) }
+        answers.activityNote?.let { health.put("activity_note", it) }
+        if (answers.favoriteSports.isNotEmpty()) health.put("favorite_sports", sports)
+
         val body = JSONObject()
-            .put("interests", JSONArray()).put("research_topics", JSONArray())
-            .put("concerns", JSONArray()).put("skipped", skipped).put("draft_text", draft).toString()
-        return when (val r = request("POST", "/v1/onboarding", body)) {
+            .put("interests", interests)
+            .put("research_topics", research)
+            .put("concerns", concerns)
+            .put("health_profile", health)
+        answers.mood?.let { body.put("mood", it) }
+        answers.emotionalPressure?.let { body.put("emotional_pressure", it) }
+        answers.financialPressure?.let { body.put("financial_pressure", it) }
+        // draft_text 保留为端上一章草稿的本地语义；服务端合同里没有该字段则不强制提交
+        return when (val r = request("POST", "/v1/onboarding", body.toString())) {
             is HttpOutcome.Body -> when (val account = getAccount()) {
                 is ServiceResult.Err -> account
                 is ServiceResult.Ok -> {
-                    val updated = account.data.copy(onboardingComplete = true, token = token)
+                    val updated = account.data.copy(onboardingComplete = true, token = token, displayName = displayName)
                     lastAccount = updated
                     lastAccountToken = token
                     ServiceResult.Ok(updated)
@@ -231,6 +278,10 @@ class ApiRepository(
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
         }
     }
+
+    /** 覆盖接口方法：结构化答案入口（供 UI 直接调用） */
+    override suspend fun submitOnboardingAnswers(answers: OnboardingAnswers): ServiceResult<Account> =
+        completeOnboardingWithAnswers(answers, lastAccount?.displayName ?: "", "")
 
     // ---------------- 会话（按 account|mode 隔离） ----------------
 
@@ -277,7 +328,7 @@ class ApiRepository(
                 val notice = response.str("notice") ?: if (response.optString("mode_used") == "mock") {
                     "本轮为模型演示回复"
                 } else null
-                ServiceResult.Ok(merged, notice)
+                ServiceResult.Ok(merged, notice, response.str("journal_anchor_id"))
             }
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message) // 不回退模拟
         }
@@ -361,8 +412,16 @@ class ApiRepository(
             (0 until arr.length()).map { parseTopic(arr.getJSONObject(it)) }
         }
 
+    /** 兼容旧调用：toggle 语义映射到"不感兴趣"反馈端点。 */
     override suspend fun toggleTopicInterest(id: String): ServiceResult<List<Topic>> =
-        when (val r = request("POST", "/v1/topics/$id/interest", "{}")) {
+        markTopicNotInterested(id)
+
+    /**
+     * 第 06 轮：热点"不感兴趣"反馈，走 OpenAPI 定义的
+     * POST /v1/topics/{topic_id}/not-interested（此前误用 /interest，服务端并不存在）。
+     */
+    override suspend fun markTopicNotInterested(id: String): ServiceResult<List<Topic>> =
+        when (val r = request("POST", "/v1/topics/$id/not-interested", "{}")) {
             is HttpOutcome.Body -> getTopics()
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
         }
@@ -378,13 +437,22 @@ class ApiRepository(
         return servicePost("/v1/companions/$role/book", body) { parseCompanion(it) }
     }
 
+    /**
+     * OpenAPI 1.2.0 没有 /v1/milestones 端点。年度足迹不再依赖该越界端点：
+     * 用年度报告的 sections/rows 派生可见里程碑，拿不到就返回空列表（不伪造数据）。
+     * Demo 侧仍保留带示例标识的里程碑用于离线验收。
+     */
     override suspend fun getMilestones(): ServiceResult<List<Milestone>> =
-        serviceGet("/v1/milestones") { json ->
-            val arr = json.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                Milestone(o.optString("icon"), o.optString("title"), o.optString("detail"), o.optString("archive_tag"))
+        when (val r = getReport("yearly", "psychological", Clock.today())) {
+            is ServiceResult.Ok -> {
+                val derived = r.data.sections.flatMap { section ->
+                    section.rows.filter { it.value != null }.take(2).map { row ->
+                        Milestone("calendar", row.label, row.value ?: "", section.id)
+                    }
+                }.take(4)
+                ServiceResult.Ok(derived)
             }
+            is ServiceResult.Err -> ServiceResult.Err(r.kind, r.message)
         }
 
     override suspend fun getDiaries(kind: String, role: String?): ServiceResult<List<DiaryEntry>> {
@@ -444,6 +512,39 @@ class ApiRepository(
         }
 
     // ---------------- 穿戴 ----------------
+
+    suspend fun connectDeepSeek(key: String): ServiceResult<String> {
+        val url = runCatching { java.net.URI.create(baseUrl) }.getOrNull()
+        val debugLoopback = com.mori.app.BuildConfig.DEBUG &&
+            url?.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
+        if (url?.scheme != "https" && !debugLoopback) {
+            return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "请使用 HTTPS 服务，或用 USB 调试转发连接本机服务")
+        }
+        val body = JSONObject().put("api_key", key.trim()).toString()
+        return servicePost("/v1/companions/model/connect", body) { it.getString("model") }
+    }
+
+    override suspend fun getJournalMonth(month: String): ServiceResult<JournalMonth> =
+        serviceGet("/v1/journal/calendar/$month") { data ->
+            JournalMonth(
+                data.getJSONArray("entries").objects().map { it.toJournalEntry() },
+                data.getJSONArray("categories").objects().map { it.toJournalCategory() }
+            )
+        }
+
+    override suspend fun generateJournal(accountId: String, role: String, anchorId: String): ServiceResult<JournalEntry> =
+        servicePost("/v1/journal/generate", JSONObject().put("role", role).put("anchor_id", anchorId).toString()) {
+            it.toJournalEntry()
+        }
+
+    override suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry> =
+        serviceWrite("PATCH", "/v1/journal/entries/${entry.id}", entry.editJson().toString()) { it.toJournalEntry() }
+
+    override suspend fun saveJournalCategory(id: String?, name: String, color: String): ServiceResult<JournalCategory> {
+        val payload = JSONObject().put("name", name).put("color", color).toString()
+        return if (id == null) servicePost("/v1/journal/categories", payload) { it.toJournalCategory() }
+        else serviceWrite("PUT", "/v1/journal/categories/$id", payload) { it.toJournalCategory() }
+    }
 
     suspend fun configureAndProbeModel(role: String, provider: String, model: String, key: String): ServiceResult<String> {
         val config = JSONObject().put("provider_id", provider).put("model", model)
@@ -505,6 +606,129 @@ class ApiRepository(
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
         }
 
+    // ==================== 第 06 轮新增能力 ====================
+
+    /** 穿戴多指标逐条导入：POST /v1/wearables/import */
+    override suspend fun importWearableRecords(records: List<WearableRecord>): ServiceResult<WearableImportResult> {
+        val arr = JSONArray()
+        records.forEach { rec ->
+            val o = JSONObject().put("day", rec.day).put("metric_key", rec.metricKey)
+                .put("source", rec.source).put("source_name", rec.sourceName)
+            if (rec.value.isNotBlank()) o.put("value", rec.value)
+            if (rec.unit.isNotBlank()) o.put("unit", rec.unit)
+            rec.externalId?.let { o.put("external_id", it) }
+            arr.put(o)
+        }
+        return servicePost("/v1/wearables/import", JSONObject().put("records", arr).toString()) {
+            WearableImportResult(it.optInt("accepted"), it.optInt("updated"), it.optInt("unchanged"))
+        }
+    }
+
+    /** 穿戴状态：GET /v1/wearables/status（可追溯的窗口/来源/同步时间） */
+    override suspend fun getWearableStatus(): ServiceResult<WearableState> =
+        serviceGet("/v1/wearables/status") { json ->
+            WearableState(
+                apiAvailable = json.optBoolean("available", true),
+                permissionGranted = json.optString("permission_state") == "granted",
+                permissionState = json.optString("permission_state", "not_requested"),
+                source = json.optString("source", "demo"),
+                sourceName = json.optString("source_name", "业务服务"),
+                lastSyncAt = json.str("last_sync_at"),
+                statusReason = json.str("reason"),
+                windowStart = json.str("window_start"),
+                windowEnd = json.str("window_end")
+            )
+        }
+
+    /** 小家状态：GET /v1/room */
+    override suspend fun getRoom(accountId: String): ServiceResult<RoomState> =
+        serviceGet("/v1/room") { json ->
+            RoomState(
+                physicalOutfit = json.optString("physical_outfit", "日常"),
+                psychologicalOutfit = json.optString("psychological_outfit", "日常"),
+                physicalEmotion = json.optString("physical_emotion", "neutral"),
+                psychologicalEmotion = json.optString("psychological_emotion", "neutral"),
+                physicalBubble = json.optString("physical_bubble", ""),
+                psychologicalBubble = json.optString("psychological_bubble", ""),
+                exampleAssets = json.optBoolean("example_assets", false),
+                source = "api"
+            )
+        }
+
+    /** 小家换装/情绪：PUT /v1/room */
+    override suspend fun updateRoom(accountId: String, state: RoomState): ServiceResult<RoomState> {
+        val body = JSONObject()
+            .put("physical_outfit", state.physicalOutfit)
+            .put("psychological_outfit", state.psychologicalOutfit)
+            .put("physical_emotion", state.physicalEmotion)
+            .put("psychological_emotion", state.psychologicalEmotion)
+            .put("physical_bubble", state.physicalBubble)
+            .put("psychological_bubble", state.psychologicalBubble)
+        return when (val r = request("PUT", "/v1/room", body.toString())) {
+            is HttpOutcome.Body -> try {
+                val o = JSONObject(r.text)
+                ServiceResult.Ok(RoomState(
+                    o.optString("physical_outfit", state.physicalOutfit),
+                    o.optString("psychological_outfit", state.psychologicalOutfit),
+                    o.optString("physical_emotion", state.physicalEmotion),
+                    o.optString("psychological_emotion", state.psychologicalEmotion),
+                    o.optString("physical_bubble", state.physicalBubble),
+                    o.optString("psychological_bubble", state.psychologicalBubble),
+                    o.optBoolean("example_assets", state.exampleAssets), "api"
+                ))
+            } catch (e: Exception) {
+                ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "小家状态解析失败：${e.message}")
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    /** 单一搭子人生书进度：GET /v1/companions/{role}/book */
+    override suspend fun getBook(role: String): ServiceResult<BookState> =
+        serviceGet("/v1/companions/$role/book") { json ->
+            val chapters = json.optJSONArray("chapters") ?: JSONArray()
+            BookState(
+                role = role,
+                status = json.optString("status", "empty"),
+                progress = json.optInt("progress", 0),
+                chapters = (0 until chapters.length()).map { i ->
+                    val c = chapters.getJSONObject(i)
+                    BookChapter(c.optInt("age"), c.optString("title"), c.optString("summary"))
+                },
+                maxAge = json.optInt("max_age", 0),
+                verifiedDate = json.str("verified_date"),
+                errorMessage = json.str("error_message")
+            )
+        }
+
+    /** 提醒列表：GET /v1/reminders */
+    override suspend fun getReminders(): ServiceResult<List<Reminder>> =
+        serviceGet("/v1/reminders") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val events = o.optJSONArray("events") ?: JSONArray()
+                Reminder(
+                    o.optString("id"), o.optString("task_id"), o.optString("title"),
+                    o.optString("trigger_at"), o.optString("frequency", "once"),
+                    o.optString("status", "pending"), o.str("note"),
+                    (0 until events.length()).map { e -> events.optString(e) }
+                )
+            }
+        }
+
+    /** 编辑已有日记：PATCH /v1/diaries/{diary_id} */
+    override suspend fun updateDiary(entryId: String, title: String?, body: String?): ServiceResult<DiaryEntry> {
+        val obj = JSONObject()
+        title?.let { obj.put("title", it) }
+        body?.let { obj.put("body", it) }
+        return when (val r = request("PATCH", "/v1/diaries/$entryId", obj.toString())) {
+            is HttpOutcome.Body -> try { ServiceResult.Ok(parseDiary(JSONObject(r.text))) }
+                catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "日记解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
     override suspend fun ping(): ServiceResult<String> =
         when (val r = request("GET", "/health", null, auth = false)) {
             is HttpOutcome.Body -> ServiceResult.Ok("ok")
@@ -528,7 +752,12 @@ class ApiRepository(
         }
 
     private suspend fun <T> servicePost(path: String, body: String, transform: (JSONObject) -> T): ServiceResult<T> =
-        when (val r = request("POST", path, body)) {
+        serviceWrite("POST", path, body, transform)
+
+    private suspend fun <T> serviceWrite(
+        method: String, path: String, body: String, transform: (JSONObject) -> T
+    ): ServiceResult<T> =
+        when (val r = request(method, path, body)) {
             is HttpOutcome.Body -> try { ServiceResult.Ok(transform(JSONObject(r.text))) }
                 catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "解析失败：${e.message}") }
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
@@ -612,16 +841,21 @@ class ApiRepository(
             ReportSection(so.optString("id"), so.optString("title"),
                 (0 until rows.length()).map { r ->
                     val ro = rows.getJSONObject(r)
-                    ReportRow(ro.optString("label"), ro.str("value"), ro.str("unit"), ro.str("source"))
+                    ReportRow(ro.optString("label"), ro.str("value"), ro.str("unit"), ro.str("source"),
+                        ro.str("observed_at"), ro.str("data_kind"))
                 })
         }
         val tasks = o.optJSONArray("tasks") ?: JSONArray()
         val prev = o.optJSONArray("previous_tasks") ?: JSONArray()
+        val coverageObj = o.optJSONObject("coverage")
+        val coverage = mutableMapOf<String, Int>()
+        coverageObj?.keys()?.forEach { key -> coverage[key] = coverageObj.optInt(key) }
         return ServiceResult.Ok(Report(
             o.optString("period"), o.optString("scope"), o.optString("start_date"), o.optString("end_date"),
             list, (0 until tasks.length()).map { parseTask(tasks.getJSONObject(it)) },
             (0 until prev.length()).map { parseTask(prev.getJSONObject(it)) },
-            o.optBoolean("has_demo_data"), "api"
+            o.optBoolean("has_demo_data"), "api",
+            coverage, o.optBoolean("has_example_data"), o.str("generated_at")
         ))
     }
 

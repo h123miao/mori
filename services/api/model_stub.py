@@ -112,6 +112,74 @@ def book(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@app.post("/internal/v1/book/start")
+def book_start(payload: dict[str, Any]) -> dict[str, Any]:
+    clean = _record("/internal/v1/book/start", payload)
+    max_age = int(clean.get("max_age", 18))
+    target = int(clean.get("target_chars", 60000))
+    role = clean.get("role", "physical")
+    name = clean.get("name", "搭子")
+    chapters = [
+        {
+            "age": age, "title": f"{age}岁：和{name}（8001）",
+            "summary": "模型服务生成的逐龄摘要，正文不下发手机。",
+            "status": "pending", "chars": 0,
+        }
+        for age in range(1, max_age + 1)
+    ]
+    return {
+        "book_id": f"stub-book-{role}-{max_age}-{target}",
+        "role": role, "status": "draft", "next_age": 1,
+        "total_chars": 0, "target_chars": target,
+        "chapters": chapters, "mode_used": "live",
+        "owner_user_id": clean.get("owner_user_id"),
+    }
+
+
+@app.post("/internal/v1/book/generate")
+def book_generate(payload: dict[str, Any]) -> dict[str, Any]:
+    clean = _record("/internal/v1/book/generate", payload)
+    max_chapters = int(clean.get("max_chapters", 8))
+    # 确定性断点推进：每轮把 next_age 前移 max_chapters，累计字符按每龄 3000 估算。
+    max_age = 18
+    next_age = 1 + max_chapters
+    chapters = [
+        {
+            "age": age, "title": f"{age}岁（8001 已生成）",
+            "summary": "逐龄摘要（正文仅存模型侧）。", "status": "done", "chars": 3000,
+        }
+        for age in range(1, min(next_age, max_age + 1))
+    ] + [
+        {"age": age, "title": f"{age}岁（待续）", "summary": "待生成。", "status": "pending", "chars": 0}
+        for age in range(next_age, max_age + 1)
+    ]
+    return {
+        "book_id": clean.get("book_id"), "status": "generating",
+        "next_age": next_age, "total_chars": 3000 * (next_age - 1),
+        "target_chars": 60000, "chapters": chapters,
+        "mode_used": "live", "owner_user_id": clean.get("owner_user_id"),
+    }
+
+
+@app.post("/internal/v1/synthesize")
+def synthesize(payload: dict[str, Any]) -> dict[str, Any]:
+    clean = _record("/internal/v1/synthesize", payload)
+    return {
+        "audio_base64": None, "audio_mime": "audio/mpeg", "mode_used": "live",
+        "note": f"8001 普通话播报探针：收到 {len(clean.get('text', ''))} 字，供应商 mock 未生成实际音频。",
+    }
+
+
+@app.post("/internal/v1/transcribe")
+def transcribe(payload: dict[str, Any]) -> dict[str, Any]:
+    clean = _record("/internal/v1/transcribe", payload)
+    return {
+        "text": "【8001 示例转写】今天想聊聊身体的感觉。",
+        "mode_used": "mock", "draft": True,
+        "note": "转写草稿，需用户确认后进入聊天。",
+    }
+
+
 @app.post("/internal/v1/summary")
 def summary(payload: dict[str, Any]) -> dict[str, Any]:
     _record("/internal/v1/summary", payload)

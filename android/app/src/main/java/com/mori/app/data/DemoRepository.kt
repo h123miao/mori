@@ -46,6 +46,10 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         DiaryEntry("d-ai-1", "psychological", "ai", null, "第一章 · 认识自己",
             "这是小栖基于你的问卷生成的草稿，属于角色虚构内容。", "2026-12-10",
             status = "draft", readonly = true, source = "demo"),
+        // 第 06 轮：用户可编辑的心理第一章，body 来自已落盘的问卷草稿，重开可读
+        DiaryEntry("d-first-chapter", "psychological", "user", null, "第一章 · 认识自己（我的）",
+            draftText.ifBlank { "（尚未填写，点击编辑写下你的第一章）" }, Clock.today(),
+            status = "confirmed", readonly = false, source = "self_report"),
         DiaryEntry("d-role-phys", "physical", "role_fiction", "physical", "阿衡的观察日记",
             "阿衡今天发现你走了 24 分钟，它为此很高兴。（角色虚构）", "2026-12-10", readonly = true, source = "demo"),
         DiaryEntry("d-user-1", "psychological", "user", null, "小组合作 · 认识新同学",
@@ -75,7 +79,20 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         source = if (store?.wearablePermissionValue == "granted") "band" else "demo",
         sourceName = if (store?.wearablePermissionValue == "granted") "示例手环（虚拟数据）" else "示例数据（虚拟步数）",
         lastSyncAt = if (store?.wearablePermissionValue == "granted") Clock.today() else null,
-        steps = if (store?.wearablePermissionValue == "granted") "24 分钟步行（示例）" else "暂无记录"
+        steps = if (store?.wearablePermissionValue == "granted") "24 分钟步行（示例）" else "暂无记录",
+        records = if (store?.wearablePermissionValue == "granted") demoWearableRecords() else emptyList(),
+        windowStart = Clock.previousDay(Clock.today()),
+        windowEnd = Clock.today()
+    )
+
+    /** 示例穿戴记录：每条带日期/来源/单位。压力/情绪/元气仅列有来源者。 */
+    private fun demoWearableRecords(): List<WearableRecord> = listOf(
+        WearableRecord(Clock.today(), "steps", "6248", "步", "demo", "示例手环（虚拟数据）"),
+        WearableRecord(Clock.today(), "sleep", "7 小时 12 分", "", "demo", "示例手环（虚拟数据）"),
+        WearableRecord(Clock.today(), "heart_rate", "68", "次/分", "demo", "示例手环（虚拟数据）"),
+        WearableRecord(Clock.today(), "blood_oxygen", "98", "%", "demo", "示例手环（虚拟数据）"),
+        WearableRecord(Clock.today(), "stress", "42", "", "demo", "示例手环（虚拟数据）"),
+        WearableRecord(Clock.today(), "vitality", "68", "", "demo", "示例手环（虚拟数据）")
     )
 
     private fun key(accountId: String, mode: String) = "$accountId|$mode"
@@ -210,7 +227,8 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         }
         persistConversations()
         // 只返回本桶消息——这是修复 P0 的关键一行
-        return ServiceResult.Ok(bucket.filter { !it.deleted }.toList())
+        val anchor = if (mode in listOf("physical", "psychological") && isDiaryFarewell(userText)) "m-$k-$seq" else null
+        return ServiceResult.Ok(bucket.filter { !it.deleted }.toList(), journalAnchorId = anchor)
     }
 
     override suspend fun setWatchPaused(accountId: String, paused: Boolean): ServiceResult<Boolean> {
@@ -421,6 +439,20 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         Milestone("camera", "培养的新爱好", "开始练习摄影", "hobby")
     ))
 
+    private val demoJournal by lazy { DemoJournal(store) }
+
+    override suspend fun getJournalMonth(month: String) = ServiceResult.Ok(demoJournal.month(month))
+
+    override suspend fun generateJournal(accountId: String, role: String, anchorId: String): ServiceResult<JournalEntry> {
+        val messages = getChat(accountId, role).getOrNull().orEmpty()
+        return demoJournal.generate(role, anchorId, messages)
+    }
+
+    override suspend fun editJournal(entry: JournalEntry) = demoJournal.edit(entry)
+
+    override suspend fun saveJournalCategory(id: String?, name: String, color: String) =
+        demoJournal.category(id, name, color)
+
     override suspend fun getDiaries(kind: String, role: String?): ServiceResult.Ok<List<DiaryEntry>> {
         val base = _diaries.filter { it.kind == kind }
         return ServiceResult.Ok(if (role == null) base else base.filter { it.role == role || it.kind == "ai" })
@@ -463,7 +495,8 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
             source = if (granted) "band" else "demo",
             sourceName = if (granted) "示例手环（虚拟数据）" else "示例数据（未授权）",
             lastSyncAt = if (granted) Clock.today() else null,
-            steps = if (granted) "24 分钟步行（示例）" else "暂无记录"
+            steps = if (granted) "24 分钟步行（示例）" else "暂无记录",
+            records = if (granted) demoWearableRecords() else emptyList()
         )
         store?.wearablePermissionValue = state
         return ServiceResult.Ok(_wearable)
@@ -481,6 +514,83 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         watchPaused.clear()
         watchTopic.clear()
         if (store != null) store.conversationsJson = null
+    }
+
+    // ==================== 第 06 轮新增能力（Demo 独立可验收） ====================
+
+    private var submittedAnswers: OnboardingAnswers = OnboardingAnswers()
+    private var importedRecords: MutableList<WearableRecord> = mutableListOf()
+    private var demoRoom = RoomState(source = "demo", exampleAssets = true,
+        physicalBubble = "我们散步回来啦，今天步数不错。", psychologicalBubble = "我也看到啦，记进日记吧。")
+    private var demoReminders = listOf(
+        Reminder("r-exam-1", "t-exam-01", "高数考试倒计时", Clock.today() + "T09:00:00",
+            frequency = "exam_countdown", status = "pending", note = "考试当天提醒，本人确认后关闭")
+    )
+
+    override suspend fun submitOnboardingAnswers(answers: OnboardingAnswers): ServiceResult.Ok<Account> {
+        submittedAnswers = answers
+        // 未答项留空：草稿由真实选择生成（复用界面草稿，不填默认值）
+        return ServiceResult.Ok(account.copy(onboardingComplete = true))
+    }
+    fun submittedAnswersForTest(): OnboardingAnswers = submittedAnswers
+
+    override suspend fun importWearableRecords(records: List<WearableRecord>): ServiceResult.Ok<WearableImportResult> {
+        var accepted = 0; var updated = 0; var unchanged = 0
+        records.forEach { rec ->
+            val existing = importedRecords.indexOfFirst { it.metricKey == rec.metricKey && it.day == rec.day }
+            if (existing >= 0) {
+                if (importedRecords[existing].value == rec.value) unchanged++ else {
+                    importedRecords[existing] = rec; updated++
+                }
+            } else { importedRecords.add(rec); accepted++ }
+        }
+        _wearable = _wearable.copy(records = (demoWearableRecords() + importedRecords).distinctBy { it.metricKey + it.day },
+            lastSyncAt = Clock.today())
+        return ServiceResult.Ok(WearableImportResult(accepted, updated, unchanged))
+    }
+
+    override suspend fun getWearableStatus(): ServiceResult.Ok<WearableState> = ServiceResult.Ok(_wearable)
+
+    override suspend fun markTopicNotInterested(id: String): ServiceResult.Ok<List<Topic>> {
+        val i = _topics.indexOfFirst { it.id == id }
+        if (i >= 0) _topics[i] = _topics[i].copy(interested = false)
+        return ServiceResult.Ok(_topics.filter { !it.interested }.toList())
+    }
+
+    override suspend fun getRoom(accountId: String): ServiceResult.Ok<RoomState> = ServiceResult.Ok(demoRoom)
+
+    override suspend fun updateRoom(accountId: String, state: RoomState): ServiceResult.Ok<RoomState> {
+        demoRoom = state.copy(source = "demo", exampleAssets = true)
+        return ServiceResult.Ok(demoRoom)
+    }
+
+    override suspend fun getBook(role: String): ServiceResult<BookState> {
+        val c = _companions.firstOrNull { it.role == role }
+            ?: return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "未找到搭子 $role")
+        return ServiceResult.Ok(BookState(role, c.bookStatus, c.bookProgress, c.bookChapters,
+            c.bookMaxAge, c.bookUpdatedAt,
+            if (c.bookStatus == "failed") "示例：本轮生成失败，可重试" else null))
+    }
+
+    override suspend fun getReminders(): ServiceResult.Ok<List<Reminder>> = ServiceResult.Ok(demoReminders)
+
+    override suspend fun updateDiary(entryId: String, title: String?, body: String?): ServiceResult.Ok<DiaryEntry> {
+        val idx = _diaries.indexOfFirst { it.id == entryId }
+        val result = if (idx >= 0) {
+            val cur = _diaries[idx]
+            val updated = cur.copy(title = title ?: cur.title, body = body ?: cur.body, status = "confirmed")
+            _diaries[idx] = updated
+            updated
+        } else {
+            DiaryEntry(entryId, "psychological", "user", null,
+                title ?: "第一章", body ?: "", Clock.today(), source = "self_report").also { _diaries.add(it) }
+        }
+        // 第一章编辑后落盘：强制结束 App 再打开仍可读
+        if (entryId == "d-first-chapter") {
+            draftText = result.body
+            store?.firstChapter = result.body
+        }
+        return ServiceResult.Ok(result)
     }
 
     // 供测试读取内部状态

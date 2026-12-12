@@ -2,9 +2,321 @@
   "openapi": "3.1.0",
   "info": {
     "title": "MORI business API",
-    "version": "1.2.0"
+    "version": "1.3.0"
   },
   "paths": {
+    "/v1/journal/calendar/{month}": {
+      "get": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Calendar",
+        "operationId": "calendar_v1_journal_calendar__month__get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Month"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarMonth"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/journal/categories": {
+      "post": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Create Category",
+        "operationId": "create_category_v1_journal_categories_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Category"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/journal/categories/{category_id}": {
+      "put": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Update Category",
+        "operationId": "update_category_v1_journal_categories__category_id__put",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Category Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Category"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/journal/generate": {
+      "post": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Generate",
+        "operationId": "generate_v1_journal_generate_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JournalGenerate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalEntry"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/journal/entries/{entry_id}": {
+      "patch": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Update Entry",
+        "operationId": "update_entry_v1_journal_entries__entry_id__patch",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JournalEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalEntry"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "summary": "Healthz",
@@ -174,6 +486,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Onboarding V1 Onboarding Post"
                 }
               }
@@ -277,6 +590,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response List Companions V1 Companions Get"
                 }
               }
@@ -598,6 +912,62 @@
         }
       }
     },
+    "/v1/companions/model/connect": {
+      "post": {
+        "summary": "Connect Model",
+        "operationId": "connect_model_v1_companions_model_connect_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedModelIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedModelOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/chat/{mode}": {
       "get": {
         "summary": "Get Chat",
@@ -636,6 +1006,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Get Chat V1 Chat  Mode  Get"
                 }
               }
@@ -894,6 +1265,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Get Diaries V1 Diaries  Kind  Get"
                 }
               }
@@ -958,6 +1330,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Create Diary V1 Diaries  Kind  Post"
                 }
               }
@@ -1024,6 +1397,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Patch Diary V1 Diaries  Diary Id  Patch"
                 }
               }
@@ -1087,6 +1461,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Get Tasks V1 Tasks Get"
                 }
               }
@@ -1459,6 +1834,38 @@
         "operationId": "get_topics_v1_topics_get",
         "parameters": [
           {
+            "name": "interest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Interest"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -1482,6 +1889,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Get Topics V1 Topics Get"
                 }
               }
@@ -1783,6 +2191,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response List Shared Summaries V1 Shared Summaries Get"
                 }
               }
@@ -1917,6 +2326,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response List Authorizations V1 Authorizations Get"
                 }
               }
@@ -2128,6 +2538,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Retrieval Cache V1 Retrieval Cache Get"
                 }
               }
@@ -2229,6 +2640,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response List Reminders V1 Reminders Get"
                 }
               }
@@ -2729,6 +3141,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response List Recycle V1 Memories Recycle Get"
                 }
               }
@@ -2917,6 +3330,62 @@
         }
       }
     },
+    "/v1/topics/{topic_id}/interest": {
+      "post": {
+        "summary": "Toggle Topic Interest",
+        "description": "安卓 toggleTopicInterest 调用：切换感兴趣状态，与 /not-interested 语义一致。",
+        "operationId": "toggle_topic_interest_v1_topics__topic_id__interest_post",
+        "parameters": [
+          {
+            "name": "topic_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Topic Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopicInterestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/examples/seed": {
       "post": {
         "summary": "Seed Examples",
@@ -2947,6 +3416,492 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExampleSeedOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/companions/{role}/book/start": {
+      "post": {
+        "summary": "Start Book",
+        "operationId": "start_book_v1_companions__role__book_start_post",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookJobIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookJobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/companions/{role}/book/progress": {
+      "get": {
+        "summary": "Book Progress",
+        "operationId": "book_progress_v1_companions__role__book_progress_get",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookJobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/companions/{role}/book/continue": {
+      "post": {
+        "summary": "Continue Book",
+        "operationId": "continue_book_v1_companions__role__book_continue_post",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookContinueIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookJobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/voice/synthesize": {
+      "post": {
+        "summary": "Synthesize Voice",
+        "operationId": "synthesize_voice_v1_voice_synthesize_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynthesizeIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SynthesizeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/voice/transcript/confirm": {
+      "post": {
+        "summary": "Confirm Transcript",
+        "operationId": "confirm_transcript_v1_voice_transcript_confirm_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptConfirmIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptConfirmOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/room/watch": {
+      "get": {
+        "summary": "Watch Room",
+        "operationId": "watch_room_v1_room_watch_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchRoomOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health Alias",
+        "description": "安卓 ApiRepository.ping() 使用 /health，与 /healthz 等价。",
+        "operationId": "health_alias_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Alias Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}": {
+      "post": {
+        "summary": "Reschedule Task",
+        "operationId": "reschedule_task_v1_tasks__task_id__post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RescheduleTaskIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reminders/{reminder_id}/resume": {
+      "post": {
+        "summary": "Resume Reminder",
+        "operationId": "resume_reminder_v1_reminders__reminder_id__resume_post",
+        "parameters": [
+          {
+            "name": "reminder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Reminder Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumeReminderOut"
                 }
               }
             }
@@ -3144,7 +4099,7 @@
         "properties": {
           "audio": {
             "type": "string",
-            "format": "binary",
+            "contentMediaType": "application/octet-stream",
             "title": "Audio"
           },
           "role": {
@@ -3182,6 +4137,57 @@
         ],
         "title": "BookChapter"
       },
+      "BookChapterBrief": {
+        "properties": {
+          "age": {
+            "type": "integer",
+            "title": "Age"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "pending"
+          },
+          "chars": {
+            "type": "integer",
+            "title": "Chars",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "age",
+          "title",
+          "summary"
+        ],
+        "title": "BookChapterBrief"
+      },
+      "BookContinueIn": {
+        "properties": {
+          "max_chapters": {
+            "type": "integer",
+            "maximum": 80.0,
+            "minimum": 1.0,
+            "title": "Max Chapters",
+            "default": 8
+          },
+          "retry_on_failure": {
+            "type": "boolean",
+            "title": "Retry On Failure",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "BookContinueIn"
+      },
       "BookIn": {
         "properties": {
           "max_age": {
@@ -3196,6 +4202,227 @@
           "max_age"
         ],
         "title": "BookIn"
+      },
+      "BookJobIn": {
+        "properties": {
+          "max_age": {
+            "type": "integer",
+            "maximum": 80.0,
+            "minimum": 18.0,
+            "title": "Max Age"
+          },
+          "target_chars": {
+            "type": "integer",
+            "maximum": 200000.0,
+            "minimum": 1000.0,
+            "title": "Target Chars",
+            "default": 60000
+          },
+          "retry_on_failure": {
+            "type": "boolean",
+            "title": "Retry On Failure",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_age"
+        ],
+        "title": "BookJobIn"
+      },
+      "BookJobOut": {
+        "properties": {
+          "book_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role"
+          },
+          "owner_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner User Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "empty",
+              "draft",
+              "generating",
+              "ready"
+            ],
+            "title": "Status"
+          },
+          "next_age": {
+            "type": "integer",
+            "title": "Next Age",
+            "default": 1
+          },
+          "total_chars": {
+            "type": "integer",
+            "title": "Total Chars",
+            "default": 0
+          },
+          "target_chars": {
+            "type": "integer",
+            "title": "Target Chars",
+            "default": 0
+          },
+          "max_age": {
+            "type": "integer",
+            "title": "Max Age",
+            "default": 0
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/BookChapterBrief"
+            },
+            "type": "array",
+            "title": "Chapters"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "verified_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified Date"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "status"
+        ],
+        "title": "BookJobOut"
+      },
+      "CalendarMonth": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/JournalEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/Category"
+            },
+            "type": "array",
+            "title": "Categories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entries",
+          "categories"
+        ],
+        "title": "CalendarMonth"
+      },
+      "Category": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 24,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[A-Fa-f0-9]{6}$",
+            "title": "Color"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "color",
+          "id"
+        ],
+        "title": "Category"
+      },
+      "CategoryEdit": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 24,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[A-Fa-f0-9]{6}$",
+            "title": "Color"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "color"
+        ],
+        "title": "CategoryEdit"
       },
       "ChatTurnIn": {
         "properties": {
@@ -3335,6 +4562,7 @@
           },
           "goal_suggestions": {
             "items": {
+              "additionalProperties": true,
               "type": "object"
             },
             "type": "array",
@@ -3348,8 +4576,20 @@
             "title": "Reminder Prompts"
           },
           "context_diagnostic": {
+            "additionalProperties": true,
             "type": "object",
             "title": "Context Diagnostic"
+          },
+          "journal_anchor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Journal Anchor Id"
           }
         },
         "type": "object",
@@ -3850,6 +5090,124 @@
         "type": "object",
         "title": "HealthProfileIn"
       },
+      "JournalEdit": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Summary"
+          },
+          "feelings": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Feelings"
+          },
+          "todos": {
+            "items": {
+              "$ref": "#/components/schemas/Todo"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Todos"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "feelings",
+          "todos"
+        ],
+        "title": "JournalEdit"
+      },
+      "JournalEntry": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Summary"
+          },
+          "feelings": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Feelings"
+          },
+          "todos": {
+            "items": {
+              "$ref": "#/components/schemas/Todo"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Todos"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "companion_message": {
+            "type": "string",
+            "title": "Companion Message"
+          },
+          "mode_used": {
+            "type": "string",
+            "enum": [
+              "live",
+              "mock"
+            ],
+            "title": "Mode Used"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "feelings",
+          "todos",
+          "id",
+          "role",
+          "day",
+          "companion_message",
+          "mode_used"
+        ],
+        "title": "JournalEntry"
+      },
+      "JournalGenerate": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role"
+          },
+          "anchor_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Anchor Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "anchor_id"
+        ],
+        "title": "JournalGenerate"
+      },
       "MemoryCreateIn": {
         "properties": {
           "text": {
@@ -4151,6 +5509,51 @@
           "message"
         ],
         "title": "ModelTestOut"
+      },
+      "MoodTagOut": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "mood": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "happy",
+              "angry"
+            ],
+            "title": "Mood"
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "self_report",
+              "wearable",
+              "fictional",
+              "none"
+            ],
+            "title": "Basis"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "mood",
+          "basis"
+        ],
+        "title": "MoodTagOut"
       },
       "OnboardingIn": {
         "properties": {
@@ -4540,6 +5943,7 @@
             "title": "Generated At"
           },
           "coverage": {
+            "additionalProperties": true,
             "type": "object",
             "title": "Coverage"
           },
@@ -4672,6 +6076,19 @@
         ],
         "title": "ReportSection"
       },
+      "RescheduleTaskIn": {
+        "properties": {
+          "due_date": {
+            "type": "string",
+            "title": "Due Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "due_date"
+        ],
+        "title": "RescheduleTaskIn"
+      },
       "RestoreIn": {
         "properties": {
           "authorization_id": {
@@ -4727,6 +6144,37 @@
           "message"
         ],
         "title": "RestoreOut"
+      },
+      "ResumeReminderOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "triggered",
+              "closed",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderEventOut"
+            },
+            "type": "array",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "ResumeReminderOut"
       },
       "RoomOut": {
         "properties": {
@@ -4797,6 +6245,54 @@
           "onboarding_complete"
         ],
         "title": "SessionOut"
+      },
+      "SharedModelIn": {
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "format": "password",
+            "title": "Api Key",
+            "writeOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "api_key"
+        ],
+        "title": "SharedModelIn"
+      },
+      "SharedModelOut": {
+        "properties": {
+          "roles": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "physical",
+                "psychological"
+              ]
+            },
+            "type": "array",
+            "title": "Roles"
+          },
+          "model_status": {
+            "type": "string",
+            "const": "live",
+            "title": "Model Status"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "roles",
+          "model_status",
+          "model"
+        ],
+        "title": "SharedModelOut"
       },
       "SharedSummaryIn": {
         "properties": {
@@ -4893,6 +6389,79 @@
           "created_at"
         ],
         "title": "SharedSummaryOut"
+      },
+      "SynthesizeIn": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "role"
+        ],
+        "title": "SynthesizeIn"
+      },
+      "SynthesizeOut": {
+        "properties": {
+          "audio_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Base64"
+          },
+          "audio_mime": {
+            "type": "string",
+            "title": "Audio Mime",
+            "default": "audio/mpeg"
+          },
+          "mode_used": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "title": "Mode Used"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode_used"
+        ],
+        "title": "SynthesizeOut"
       },
       "Task": {
         "properties": {
@@ -5041,6 +6610,41 @@
         ],
         "title": "TaskIn"
       },
+      "Todo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "category_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Category Id"
+          },
+          "done": {
+            "type": "boolean",
+            "title": "Done",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "category_id"
+        ],
+        "title": "Todo"
+      },
       "TopicIn": {
         "properties": {
           "id": {
@@ -5094,6 +6698,26 @@
             "type": "boolean",
             "title": "Demo",
             "default": false
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "source_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Source Status",
+            "default": "ok"
           }
         },
         "type": "object",
@@ -5105,6 +6729,24 @@
           "source_name"
         ],
         "title": "TopicIn"
+      },
+      "TopicInterestOut": {
+        "properties": {
+          "topic_id": {
+            "type": "string",
+            "title": "Topic Id"
+          },
+          "interested": {
+            "type": "boolean",
+            "title": "Interested"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic_id",
+          "interested"
+        ],
+        "title": "TopicInterestOut"
       },
       "TopicItem": {
         "properties": {
@@ -5158,6 +6800,27 @@
             "type": "string",
             "title": "Source Kind",
             "default": "example"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "freshness": {
+            "type": "string",
+            "title": "Freshness",
+            "default": "fresh"
+          },
+          "source_status": {
+            "type": "string",
+            "title": "Source Status",
+            "default": "ok"
           }
         },
         "type": "object",
@@ -5170,6 +6833,51 @@
           "demo"
         ],
         "title": "TopicItem"
+      },
+      "TranscriptConfirmIn": {
+        "properties": {
+          "transcript_id": {
+            "type": "string",
+            "title": "Transcript Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "transcript_id",
+          "request_id",
+          "mode"
+        ],
+        "title": "TranscriptConfirmIn"
+      },
+      "TranscriptConfirmOut": {
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/Message"
+          },
+          "state": {
+            "type": "string",
+            "const": "confirmed",
+            "title": "State",
+            "default": "confirmed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "TranscriptConfirmOut"
       },
       "ValidationError": {
         "properties": {
@@ -5194,6 +6902,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",
@@ -5206,6 +6921,17 @@
       },
       "VoiceTranscript": {
         "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
           "text": {
             "type": "string",
             "title": "Text"
@@ -5224,6 +6950,11 @@
             "title": "Draft",
             "default": true
           },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "default": false
+          },
           "note": {
             "type": "string",
             "title": "Note",
@@ -5236,6 +6967,34 @@
           "mode_used"
         ],
         "title": "VoiceTranscript"
+      },
+      "WatchBubble": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "mood": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "happy",
+              "angry"
+            ],
+            "title": "Mood"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "text",
+          "mood"
+        ],
+        "title": "WatchBubble"
       },
       "WatchPauseIn": {
         "properties": {
@@ -5266,6 +7025,40 @@
           "paused"
         ],
         "title": "WatchPauseOut"
+      },
+      "WatchRoomOut": {
+        "properties": {
+          "bubbles": {
+            "items": {
+              "$ref": "#/components/schemas/WatchBubble"
+            },
+            "type": "array",
+            "title": "Bubbles"
+          },
+          "mood_tags": {
+            "items": {
+              "$ref": "#/components/schemas/MoodTagOut"
+            },
+            "type": "array",
+            "title": "Mood Tags"
+          },
+          "physical_outfit": {
+            "type": "string",
+            "title": "Physical Outfit",
+            "default": ""
+          },
+          "psychological_outfit": {
+            "type": "string",
+            "title": "Psychological Outfit",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "bubbles",
+          "mood_tags"
+        ],
+        "title": "WatchRoomOut"
       },
       "WearableImportIn": {
         "properties": {

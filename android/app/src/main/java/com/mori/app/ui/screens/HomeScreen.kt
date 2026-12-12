@@ -72,6 +72,7 @@ fun HomeScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var taskError by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(refresh) {
         when (val r = repo.getTasks()) { is ServiceResult.Ok -> tasks = r.data; is ServiceResult.Err -> taskError = r.message }
@@ -136,14 +137,28 @@ fun HomeScreen(
                 Text("来源：${topic.sourceName} · 发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开"}",
                     fontSize = 11.sp, color = MintText)
                 Spacer(Modifier.height(4.dp))
-                Text(if (topic.url == null) "无可信原链接" else "查看原链接：${topic.url}",
-                    fontSize = 11.sp, color = if (topic.url == null) MutedInk else DeepGreen)
+                if (topic.url.isNullOrBlank()) {
+                    Text("无可信原链接", fontSize = 11.sp, color = MutedInk)
+                } else {
+                    Text("查看原链接：${topic.url}", fontSize = 11.sp, color = DeepGreen,
+                        modifier = Modifier.clickable {
+                            runCatching {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(topic.url))
+                                context.startActivity(intent)
+                            }
+                        })
+                }
                 Spacer(Modifier.height(8.dp))
                 Text("不感兴趣", fontSize = 11.sp, color = WarmOrange, modifier = Modifier.clickable {
                     coroutineScope.launch {
-                        when (val r = repo.toggleTopicInterest(topic.id)) {
+                        // 第 06 轮：走 OpenAPI POST /v1/topics/{id}/not-interested
+                        when (val r = repo.markTopicNotInterested(topic.id)) {
                             is ServiceResult.Ok -> { topics = r.data; hiddenTopics = hiddenTopics + topic.id }
-                            else -> hiddenTopics = hiddenTopics + topic.id
+                            is ServiceResult.Err -> {
+                                // 服务端失败时不假装成功：仅本地隐藏并标注
+                                hiddenTopics = hiddenTopics + topic.id
+                            }
                         }
                     }
                 })

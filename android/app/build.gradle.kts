@@ -12,8 +12,8 @@ android {
         applicationId = "com.mori.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.2-demo"
+        versionCode = 5
+        versionName = "0.2.3-demo"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
@@ -25,7 +25,7 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -53,4 +53,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     // Android 单测里 org.json 只是桩实现，需要真实实现才能验证持久化与解析
     testImplementation("org.json:json:20240303")
+}
+
+// JVM 单测里 HttpURLConnection 对 PATCH 有限制，用反射兜底需要打开 java.net 包；
+// Android 真机 OkHttp 原生支持 PATCH，无需此参数。
+tasks.withType<Test>().configureEach {
+    jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
 }

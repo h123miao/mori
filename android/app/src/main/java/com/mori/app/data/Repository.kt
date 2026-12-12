@@ -37,6 +37,10 @@ interface MoriRepository {
 
     suspend fun getDiaries(kind: String, role: String? = null): ServiceResult<List<DiaryEntry>>
     suspend fun saveDiary(entry: DiaryEntry): ServiceResult<DiaryEntry>
+    suspend fun getJournalMonth(month: String): ServiceResult<JournalMonth>
+    suspend fun generateJournal(accountId: String, role: String, anchorId: String): ServiceResult<JournalEntry>
+    suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry>
+    suspend fun saveJournalCategory(id: String?, name: String, color: String): ServiceResult<JournalCategory>
 
     suspend fun getMemories(accountId: String): ServiceResult<List<MemoryItem>>
     suspend fun addMemory(accountId: String, content: String, source: String): ServiceResult<List<MemoryItem>>
@@ -58,4 +62,44 @@ interface MoriRepository {
 
     /** 切换数据源后清理会话与缓存，禁止用模拟响应覆盖真实页面 */
     suspend fun clearSessionCache()
+
+    // ==================== 第 06 轮新增能力 ====================
+    // 提供默认实现作为保险丝：任何实现未 override 时返回明确的"未支持"错误，
+    // 而不是静默返回空数据让用户误以为成功。
+
+    /** 按公共合同提交首次问答的真实选择；未答项留空。 */
+    suspend fun submitOnboardingAnswers(answers: OnboardingAnswers): ServiceResult<Account> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持结构化问答提交")
+
+    /** 穿戴多指标逐条导入（睡眠/心率/血氧/步数等），返回采纳/更新/未变数量。 */
+    suspend fun importWearableRecords(records: List<WearableRecord>): ServiceResult<WearableImportResult> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持穿戴记录导入")
+
+    /** 穿戴状态：可用性、授权、来源、同步窗口（GET /v1/wearables/status）。 */
+    suspend fun getWearableStatus(): ServiceResult<WearableState> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持穿戴状态查询")
+
+    /** 热点"不感兴趣"反馈（POST /v1/topics/{id}/not-interested）。 */
+    suspend fun markTopicNotInterested(id: String): ServiceResult<List<Topic>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持不感兴趣反馈")
+
+    /** 小家状态（GET /v1/room）。 */
+    suspend fun getRoom(accountId: String): ServiceResult<RoomState> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持小家状态")
+
+    /** 小家换装/情绪（PUT /v1/room）。 */
+    suspend fun updateRoom(accountId: String, state: RoomState): ServiceResult<RoomState> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持小家换装")
+
+    /** 单一搭子人生书进度（GET /v1/companions/{role}/book）。 */
+    suspend fun getBook(role: String): ServiceResult<BookState> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持人生书进度查询")
+
+    /** 提醒列表（GET /v1/reminders）。 */
+    suspend fun getReminders(): ServiceResult<List<Reminder>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持提醒查询")
+
+    /** 编辑已有日记（PATCH /v1/diaries/{diary_id}）。 */
+    suspend fun updateDiary(entryId: String, title: String?, body: String?): ServiceResult<DiaryEntry> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持日记编辑")
 }

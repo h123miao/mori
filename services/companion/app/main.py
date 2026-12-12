@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from .journal import JournalContent, JournalRequest, generate_journal
 from . import __version__, build_date
 from .generation import (
     analyze_image,
@@ -141,6 +142,11 @@ def book_generate(request: BookGenerateRequest) -> BookState:
 @app.get("/internal/v1/book/{book_id}", response_model=BookState)
 def book_get(book_id: str) -> BookState:
     return load_book(book_id)
+
+
+@app.post("/internal/v1/journal", response_model=JournalContent)
+def journal(request: JournalRequest) -> JournalContent:
+    return generate_journal(request)
 
 
 @app.post("/internal/v1/summary", response_model=SummaryResponse)

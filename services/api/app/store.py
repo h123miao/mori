@@ -22,6 +22,29 @@ from . import clock
 API_ROOT = Path(__file__).resolve().parent.parent
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS journal_categories (
+    user_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS journal_entries (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    role TEXT NOT NULL,
+    anchor_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    feelings TEXT NOT NULL,
+    todos_json TEXT NOT NULL,
+    companion_message TEXT NOT NULL,
+    mode_used TEXT NOT NULL,
+    UNIQUE (user_id, role, anchor_id)
+);
+CREATE INDEX IF NOT EXISTS idx_journal_user_day ON journal_entries(user_id, day);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     token TEXT UNIQUE NOT NULL,
@@ -274,6 +297,41 @@ CREATE TABLE IF NOT EXISTS topic_feedback (
     created_at TEXT NOT NULL,
     PRIMARY KEY (user_id, topic_id)
 );
+
+-- 第六轮：断点人生书任务。归属严格绑定 user_id+role；只存逐龄摘要，不存长篇正文。
+CREATE TABLE IF NOT EXISTS lifecycle_books (
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    book_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    next_age INTEGER NOT NULL DEFAULT 1,
+    total_chars INTEGER NOT NULL DEFAULT 0,
+    target_chars INTEGER NOT NULL DEFAULT 60000,
+    max_age INTEGER NOT NULL DEFAULT 18,
+    chapters_summary TEXT NOT NULL DEFAULT '[]',
+    owner_user_id TEXT,
+    model_version TEXT,
+    provider TEXT,
+    verified_date TEXT,
+    request_fingerprint TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, role)
+);
+
+-- 第六轮：语音转写草稿，用户确认后才进入聊天。
+CREATE TABLE IF NOT EXISTS voice_transcripts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    mode_used TEXT NOT NULL DEFAULT 'mock',
+    draft INTEGER NOT NULL DEFAULT 1,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    confirmed_mode TEXT,
+    created_at TEXT NOT NULL,
+    confirmed_at TEXT
+);
 """
 
 DEMO_TOPICS = [
@@ -403,6 +461,12 @@ def init_db() -> None:
         ):
             if column not in book_columns:
                 conn.execute(f"ALTER TABLE companion_books ADD COLUMN {column} {ddl}")
+        # 第六轮迁移：topics 增加主题与来源故障状态；旧库缺列时补齐。
+        topic_columns = {row["name"] for row in conn.execute("PRAGMA table_info(topics)")}
+        if "topic" not in topic_columns:
+            conn.execute("ALTER TABLE topics ADD COLUMN topic TEXT")
+        if "source_status" not in topic_columns:
+            conn.execute("ALTER TABLE topics ADD COLUMN source_status TEXT NOT NULL DEFAULT 'ok'")
         for row in DEMO_TOPICS:
             conn.execute(
                 "INSERT OR IGNORE INTO topics "
@@ -593,6 +657,17 @@ def update_model_config(user_id: str, role: str, provider_id: str, model: str, a
         "model": model,
         "model_status": companion.get("model_status", status),
     }
+
+
+def connect_shared_deepseek(user_id: str, model: str, key: str) -> None:
+    with _MEMORY_LOCK:
+        with db() as conn:
+            conn.execute(
+                "UPDATE companions SET provider_id='deepseek', model_name=?, model_status='live' "
+                "WHERE user_id=?", (model, user_id),
+            )
+        for role in ("physical", "psychological"):
+            _MEMORY_SECRETS[user_id, role] = key
 
 
 def set_model_status(user_id: str, role: str, status: str) -> None:
@@ -1697,3 +1772,239 @@ def purge_expired_memory(user_id: str | None = None) -> int:
     with db() as conn:
         cursor = conn.execute(sql, params)
         return cursor.rowcount
+
+
+# ---------- 第六轮：断点人生书（归属绑定 user_id+role，只下发逐龄摘要） ----------
+
+def _book_job(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    d["chapters"] = json.loads(d.pop("chapters_summary", "[]") or "[]")
+    return d
+
+
+def get_book_job(user_id: str, role: str) -> dict[str, Any] | None:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM lifecycle_books WHERE user_id=? AND role=?", (user_id, role)
+        ).fetchone()
+    return _book_job(row) if row else None
+
+
+def upsert_book_job(
+    user_id: str,
+    role: str,
+    *,
+    book_id: str,
+    status: str,
+    next_age: int,
+    total_chars: int,
+    target_chars: int,
+    max_age: int,
+    chapters: list[dict[str, Any]],
+    fingerprint: str,
+    model_version: str | None,
+    provider: str | None,
+    verified_date: str | None,
+) -> dict[str, Any]:
+    """创建或按幂等指纹更新断点人生书任务；归属始终为 token 所属账户。"""
+    brief = [
+        {
+            "age": int(c.get("age", 0)),
+            "title": str(c.get("title", "")),
+            "summary": str(c.get("summary", "")),
+            "status": str(c.get("status", "pending")),
+            "chars": int(c.get("chars", 0)),
+        }
+        for c in chapters
+    ]
+    created = now_iso()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO lifecycle_books "
+            "(user_id,role,book_id,status,next_age,total_chars,target_chars,max_age,chapters_summary,"
+            "owner_user_id,model_version,provider,verified_date,request_fingerprint,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id,role) DO UPDATE SET "
+            "book_id=excluded.book_id, status=excluded.status, next_age=excluded.next_age, "
+            "total_chars=excluded.total_chars, target_chars=excluded.target_chars, max_age=excluded.max_age, "
+            "chapters_summary=excluded.chapters_summary, model_version=excluded.model_version, "
+            "provider=excluded.provider, verified_date=excluded.verified_date, "
+            "request_fingerprint=excluded.request_fingerprint, updated_at=excluded.updated_at",
+            (
+                user_id, role, book_id, status, next_age, total_chars, target_chars, max_age,
+                json.dumps(brief, ensure_ascii=False), user_id, model_version, provider,
+                verified_date, fingerprint, created, created,
+            ),
+        )
+        conn.execute(
+            "UPDATE companions SET book_status=? WHERE user_id=? AND role=?",
+            ("ready" if status == "ready" else "generating", user_id, role),
+        )
+        bump_version(user_id, conn)
+    return get_book_job(user_id, role)  # type: ignore[return-value]
+
+
+def book_job_progress(user_id: str, role: str) -> int:
+    job = get_book_job(user_id, role)
+    if not job or not job.get("target_chars"):
+        return 0
+    return max(0, min(100, int(round(job.get("total_chars", 0) / job["target_chars"] * 100))))
+
+
+# ---------- 第六轮：语音转写草稿（确认后才进入聊天） ----------
+
+def create_voice_transcript(
+    user_id: str, role: str, text: str, mode_used: str, draft: bool = True
+) -> dict[str, Any]:
+    transcript_id = new_id("trs")
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO voice_transcripts "
+            "(id,user_id,role,text,mode_used,draft,confirmed,created_at) "
+            "VALUES (?,?,?,?,?,?,0,?)",
+            (transcript_id, user_id, role, text, mode_used, int(draft), now_iso()),
+        )
+    return get_voice_transcript(user_id, transcript_id)  # type: ignore[return-value]
+
+
+def get_voice_transcript(user_id: str, transcript_id: str) -> dict[str, Any] | None:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM voice_transcripts WHERE id=? AND user_id=?", (transcript_id, user_id)
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["draft"] = bool(d["draft"])
+    d["confirmed"] = bool(d["confirmed"])
+    return d
+
+
+def mark_transcript_confirmed(user_id: str, transcript_id: str, mode: str) -> dict[str, Any] | None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE voice_transcripts SET confirmed=1, confirmed_mode=?, confirmed_at=? "
+            "WHERE id=? AND user_id=? AND confirmed=0",
+            (mode, now_iso(), transcript_id, user_id),
+        )
+    return get_voice_transcript(user_id, transcript_id)
+
+
+# ---------- 第六轮：话题主题与来源故障 ----------
+
+def topic_expired(published_at: str | None, days: int = 90) -> bool:
+    if not published_at:
+        return False
+    try:
+        published = date.fromisoformat(published_at[:10])
+    except ValueError:
+        return False
+    return (clock.local_date("Asia/Shanghai") - published).days > days
+
+
+def list_topics_enriched(
+    user_id: str,
+    interest: str | None = None,
+    role: str | None = None,
+) -> list[dict[str, Any]]:
+    """按兴趣/角色关键词排序，过滤不感兴趣，标注过期与来源故障。"""
+    items = list_topics(user_id)
+    role_keywords: list[str] = []
+    if role:
+        companion = get_companion(user_id, role)
+        role_keywords = companion.get("keywords", []) if companion else []
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for item in items:
+        freshness = "expired" if topic_expired(item.get("published_at")) else "fresh"
+        status = item.get("source_status") or "ok"
+        # 演示条目没有可访问原链接时标为来源不可用（可验证新闻需要渠道）。
+        if not item.get("demo") and not item.get("url"):
+            status = "unavailable"
+        item["freshness"] = freshness
+        item["source_status"] = status
+        haystack = " ".join(str(item.get(k, "")) for k in ("title", "summary", "topic", "source_name"))
+        score = 0.0
+        if interest and interest.strip() and interest.strip() in haystack:
+            score += 3.0
+        for keyword in role_keywords:
+            if keyword and keyword in haystack:
+                score += 1.0
+        if freshness == "expired":
+            score -= 5.0
+        if status == "unavailable":
+            score -= 5.0
+        scored.append((score, item))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].get("published_at") or ""))
+    # 来源故障与过期保留在结果中但排末尾并带明确标记，便于前端解释，不做静默丢弃。
+    return [item for _, item in scored]
+
+
+def add_topic_enriched(
+    topic_id: str,
+    title: str,
+    summary: str,
+    source: str,
+    source_name: str,
+    url: str | None,
+    published_at: str | None,
+    demo: bool,
+    topic: str | None = None,
+    source_status: str = "ok",
+) -> dict[str, Any]:
+    with db() as conn:
+        conn.execute(
+            "UPDATE topics SET topic=?, source_status=? WHERE id=?",
+            (topic, source_status, topic_id),
+        )
+    return {
+        **add_topic(topic_id, title, summary, source, source_name, url, published_at, demo),
+        "topic": topic,
+        "source_status": source_status,
+        "freshness": "expired" if topic_expired(published_at) else "fresh",
+    }
+
+
+def toggle_topic_interest(user_id: str, topic_id: str) -> bool:
+    """切换感兴趣状态：返回切换后是否感兴趣。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT feedback FROM topic_feedback WHERE user_id=? AND topic_id=?",
+            (user_id, topic_id),
+        ).fetchone()
+        interested = bool(row and row["feedback"] == "not_interested")
+        if interested:
+            conn.execute(
+                "DELETE FROM topic_feedback WHERE user_id=? AND topic_id=?", (user_id, topic_id)
+            )
+        else:
+            mark_topic_feedback(user_id, topic_id, "not_interested")
+    return interested
+
+
+# ---------- 第六轮：小家旁观气泡与情绪数据 ----------
+
+def watch_room_state(user_id: str) -> dict[str, Any]:
+    """最近一轮旁观消息作气泡；情绪标签只取消息自带的虚构 mood，basis 明确为 fictional。"""
+    messages = list_messages(user_id, "watch")[-6:]
+    bubbles = [
+        {
+            "role": m["speaker"],
+            "text": m["text"],
+            "mood": m.get("mood") or "neutral",
+        }
+        for m in messages
+        if m["speaker"] in ("physical", "psychological")
+    ]
+    tags = [
+        {"role": b["role"], "mood": b["mood"], "basis": "fictional", "source": "watch_bubble"}
+        for b in bubbles
+    ]
+    if not tags:
+        tags = [{"role": "room", "mood": "neutral", "basis": "none", "source": "no_record"}]
+    room = get_room(user_id)
+    return {
+        "bubbles": bubbles,
+        "mood_tags": tags,
+        "physical_outfit": room.get("physical_outfit", ""),
+        "psychological_outfit": room.get("psychological_outfit", ""),
+    }

@@ -17,9 +17,12 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+from .auth import current_user, fail
+from .journal import router as journal_router, is_farewell
 
 from . import (
     BUILD_REVISION,
@@ -47,10 +50,6 @@ ALLOWED_AUDIO_MIME = {"audio/webm", "audio/wav", "audio/mpeg", "audio/mp4", "aud
 ALLOWED_MOODS = {"neutral", "happy", "angry"}
 
 
-def fail(status: int, code: str, message: str) -> None:
-    raise HTTPException(status_code=status, detail={"code": code, "message": message})
-
-
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.init_db()
@@ -58,6 +57,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="MORI business API", version=__version__, lifespan=lifespan)
+app.include_router(journal_router, prefix="/v1/journal")
 
 
 @app.exception_handler(HTTPException)
@@ -74,17 +74,8 @@ async def http_exception_handler(_: Request, exc: HTTPException) -> JSONResponse
 async def validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
     return JSONResponse(
         status_code=400,
-        content={"error": {"code": "invalid_request", "message": str(exc.errors())[:500]}},
+        content={"error": {"code": "invalid_request", "message": "; ".join(f"{e['loc']}: {e['type']}" for e in exc.errors())[:500]}},
     )
-
-
-def current_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    if not authorization or not authorization.startswith("Bearer "):
-        fail(401, "unauthorized", "缺少 Authorization: Bearer <token>")
-    user = store.get_user_by_token(authorization[7:].strip())
-    if not user:
-        fail(401, "invalid_token", "token 无效或已失效")
-    return user
 
 
 def check_role(value: str) -> str:
@@ -308,7 +299,14 @@ def transcribe_voice(
     try:
         payload = {"audio_base64": encoded, "audio_mime": mime, "role": role}
         result = companion_client.transcribe(payload)
-        return C.VoiceTranscript.model_validate(result)
+        text = str(result.get("text") or "")
+        transcript = store.create_voice_transcript(
+            user["user_id"], role, text, str(result.get("mode_used", "mock")),
+            draft=bool(result.get("draft", True)),
+        )
+        return C.VoiceTranscript.model_validate({
+            **result, "id": transcript["id"], "confirmed": False,
+        })
     except (httpx.HTTPError, ValueError):
         fail(502, "transcription_unavailable", "转写服务暂不可用，请保留录音后重试")
 
@@ -317,7 +315,17 @@ def transcribe_voice(
 
 @app.get("/v1/companions")
 def list_companions(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    return {"items": store.list_companions(user["user_id"])}
+    items = []
+    for companion in store.list_companions(user["user_id"]):
+        role = companion["role"]
+        job = store.get_book_job(user["user_id"], role)
+        items.append({
+            **companion,
+            "book_progress": store.book_job_progress(user["user_id"], role),
+            "book_updated_at": (job or {}).get("updated_at"),
+            "book_max_age": (job or {}).get("max_age", 0),
+        })
+    return {"items": items}
 
 
 @app.put("/v1/companions/{role}", response_model=C.Companion)
@@ -400,6 +408,20 @@ def test_model(role: str, user: dict[str, Any] = Depends(current_user)) -> dict[
         shown_status = status
     store.set_model_status(user["user_id"], role, shown_status)
     return {"role": role, "model_status": shown_status, "message": str(result.get("message", ""))}
+
+
+@app.post("/v1/companions/model/connect", response_model=C.SharedModelOut)
+def connect_model(payload: C.SharedModelIn, user: dict[str, Any] = Depends(current_user)):
+    key = payload.api_key.get_secret_value().strip()
+    if not key:
+        fail(400, "missing_key", "请输入 DeepSeek API 密钥")
+    model = os.getenv("MORI_DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
+    config = {"provider_id": "deepseek", "model": model, "api_key": key}
+    probe = companion_client.model_test({"role": "physical", "provider_config": config})
+    if probe.get("model_status") != "live":
+        fail(400, "model_connection_failed", "DeepSeek 未连接，请检查密钥、账户额度与服务网络")
+    store.connect_shared_deepseek(user["user_id"], model, key)
+    return {"roles": ["physical", "psychological"], "model_status": "live", "model": model}
 
 
 # ---------- 四种聊天 ----------
@@ -571,6 +593,7 @@ def chat_turn(
 
     response = {
         "messages": stored,
+        "journal_anchor_id": stored[0]["id"] if stored and mode in ("physical", "psychological") and is_farewell(text) else None,
         "task_prompts": open_tasks,
         "drafts": drafts,
         "mode_used": result.get("mode_used", "mock"),
@@ -759,10 +782,16 @@ def import_wearables(
 
 
 @app.get("/v1/topics")
-def get_topics(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+def get_topics(
+    interest: str | None = Query(default=None),
+    role: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
     # 演示/示例话题带 demo=true；真实内容必须同时具备 source 与可访问 url。
+    if role is not None:
+        role = check_role(role)
     items = []
-    for item in store.list_topics(user["user_id"]):
+    for item in store.list_topics_enriched(user["user_id"], interest, role):
         if not item["demo"] and (not item.get("source") or not item.get("url")):
             continue
         items.append(item)
@@ -1065,9 +1094,10 @@ def add_topic(
         fail(400, "original_link_required", "候选话题必须保留原链接")
     if payload.source == "github" and payload.url and not payload.url.startswith("https://github.com/"):
         fail(400, "invalid_original_link", "GitHub 候选必须保留 github.com 原链接")
-    return store.add_topic(
+    return store.add_topic_enriched(
         payload.id, title, payload.summary, payload.source, payload.source_name,
         payload.url, payload.published_at, demo,
+        topic=payload.topic, source_status=payload.source_status,
     )
 
 
@@ -1077,6 +1107,15 @@ def not_interested_topic(
 ) -> dict[str, str]:
     store.mark_topic_feedback(user["user_id"], topic_id, "not_interested")
     return {"topic_id": topic_id, "feedback": "not_interested"}
+
+
+@app.post("/v1/topics/{topic_id}/interest", response_model=C.TopicInterestOut)
+def toggle_topic_interest(
+    topic_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """安卓 toggleTopicInterest 调用：切换感兴趣状态，与 /not-interested 语义一致。"""
+    interested = store.toggle_topic_interest(user["user_id"], topic_id)
+    return {"topic_id": topic_id, "interested": interested}
 
 
 @app.post("/v1/examples/seed", response_model=C.ExampleSeedOut)
@@ -1100,3 +1139,227 @@ def seed_examples(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any
         )
         days.append(day_s)
     return {"seeded": len(days), "days": days}
+
+
+# ============================================================================
+# 第六轮新增：断点人生书 / 语音桥接 / 热点与小家 / 安卓兼容别名
+# ============================================================================
+
+def _book_job_out(user_id: str, role: str, job: dict[str, Any] | None, notice: str | None = None) -> dict[str, Any]:
+    if not job:
+        return {
+            "book_id": None, "role": role, "owner_user_id": user_id, "status": "empty",
+            "next_age": 1, "total_chars": 0, "target_chars": 0, "max_age": 0,
+            "chapters": [], "model_version": None, "provider": None,
+            "verified_date": None, "notice": notice,
+        }
+    return {
+        "book_id": job["book_id"], "role": job["role"],
+        "owner_user_id": job.get("owner_user_id", user_id),
+        "status": job["status"], "next_age": job["next_age"],
+        "total_chars": job["total_chars"], "target_chars": job["target_chars"],
+        "max_age": job["max_age"], "chapters": job["chapters"],
+        "model_version": job.get("model_version"), "provider": job.get("provider"),
+        "verified_date": job.get("verified_date"), "notice": notice,
+    }
+
+
+@app.post("/v1/companions/{role}/book/start", response_model=C.BookJobOut)
+def start_book(
+    role: str, payload: C.BookJobIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(role)
+    user_id = user["user_id"]
+    companion = store.get_companion(user_id, role) or {}
+    fingerprint = "|".join([
+        role, str(companion.get("name", "")), str(companion.get("age", "")),
+        str(payload.max_age), str(payload.target_chars),
+        ",".join(companion.get("keywords", [])),
+    ])
+    existing = store.get_book_job(user_id, role)
+    # 幂等：同一账户+搭子+参数重复 start 返回同一任务，不重复生成正文。
+    if existing and existing.get("request_fingerprint") == fingerprint:
+        return _book_job_out(user_id, role, existing)
+    request: dict[str, Any] = {
+        "role": role,
+        "owner_user_id": user_id,
+        "name": companion.get("name", "搭子"),
+        "age": companion.get("age", 24),
+        "keywords": companion.get("keywords", []),
+        "max_age": payload.max_age,
+        "target_chars": payload.target_chars,
+        "retry_on_failure": payload.retry_on_failure,
+    }
+    config = store.provider_configs(user_id).get(role, {})
+    if config.get("api_key"):
+        request["keywords"] = []
+        request["provider_config"] = config
+    result = companion_client.book_start(request)
+    returned_owner = result.get("owner_user_id")
+    if returned_owner not in (None, user_id):
+        fail(409, "book_owner_mismatch", "人生书归属与当前账户不一致，已拒绝写入")
+    mode_used = result.get("mode_used", "mock")
+    chapters = [
+        {
+            "age": int(c.get("age", 0)), "title": str(c.get("title", "")),
+            "summary": str(c.get("summary", "")),
+            "status": str(c.get("status", "pending")), "chars": int(c.get("chars", 0)),
+        }
+        for c in result.get("chapters", [])
+    ]
+    job = store.upsert_book_job(
+        user_id, role,
+        book_id=str(result.get("book_id") or f"book-{role}-{payload.max_age}"),
+        status=str(result.get("status", "draft")),
+        next_age=int(result.get("next_age", 1)),
+        total_chars=int(result.get("total_chars", 0)),
+        target_chars=payload.target_chars, max_age=payload.max_age,
+        chapters=chapters, fingerprint=fingerprint,
+        model_version=COMPANION_SERVICE_VERSION if mode_used == "live" else "mock-local",
+        provider=COMPANION_SERVICE_PROVIDER if mode_used == "live" else "mock-local",
+        verified_date=clock.local_date("Asia/Shanghai").isoformat(),
+    )
+    return _book_job_out(user_id, role, job, result.get("notice"))
+
+
+@app.get("/v1/companions/{role}/book/progress", response_model=C.BookJobOut)
+def book_progress(role: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    role = check_role(role)
+    return _book_job_out(user["user_id"], role, store.get_book_job(user["user_id"], role))
+
+
+@app.post("/v1/companions/{role}/book/continue", response_model=C.BookJobOut)
+def continue_book(
+    role: str, payload: C.BookContinueIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(role)
+    user_id = user["user_id"]
+    job = store.get_book_job(user_id, role)
+    if not job:
+        fail(409, "book_not_started", "请先调用 /book/start 启动断点人生书")
+    config = store.provider_configs(user_id).get(role, {})
+    request: dict[str, Any] = {
+        "book_id": job["book_id"], "max_chapters": payload.max_chapters,
+        "retry_on_failure": payload.retry_on_failure, "role": role,
+        "owner_user_id": user_id,
+    }
+    if config.get("api_key"):
+        request["provider_config"] = config
+    result = companion_client.book_continue(request)
+    mode_used = result.get("mode_used", "mock")
+    chapters = [
+        {
+            "age": int(c.get("age", 0)), "title": str(c.get("title", "")),
+            "summary": str(c.get("summary", "")),
+            "status": str(c.get("status", "pending")), "chars": int(c.get("chars", 0)),
+        }
+        for c in result.get("chapters", job["chapters"])
+    ]
+    updated = store.upsert_book_job(
+        user_id, role,
+        book_id=str(result.get("book_id", job["book_id"])),
+        status=str(result.get("status", job["status"])),
+        next_age=int(result.get("next_age", job["next_age"])),
+        total_chars=int(result.get("total_chars", job["total_chars"])),
+        target_chars=job["target_chars"], max_age=job["max_age"],
+        chapters=chapters, fingerprint=job.get("request_fingerprint", ""),
+        model_version=job.get("model_version"), provider=job.get("provider"),
+        verified_date=job.get("verified_date"),
+    )
+    return _book_job_out(user_id, role, updated, result.get("notice"))
+
+
+@app.get("/v1/voice/synthesize", include_in_schema=False)
+def synthesize_get_guard():
+    fail(405, "method_not_allowed", "请使用 POST /v1/voice/synthesize")
+
+
+@app.post("/v1/voice/synthesize", response_model=C.SynthesizeOut)
+def synthesize_voice(
+    payload: C.SynthesizeIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    role = check_role(payload.role)
+    text = payload.text.strip()
+    if not text:
+        fail(400, "empty_text", "播报文本不能为空")
+    config = store.provider_configs(user["user_id"]).get(role, {})
+    result = companion_client.synthesize({
+        "text": text, "role": role, "voice": payload.voice or "zh-CN",
+        "provider_config": config if config.get("api_key") else None,
+    })
+    return {
+        "audio_base64": result.get("audio_base64"),
+        "audio_mime": str(result.get("audio_mime") or "audio/mpeg"),
+        "mode_used": "live" if result.get("mode_used") == "live" else "mock",
+        "note": str(result.get("note") or ""),
+    }
+
+
+@app.post("/v1/voice/transcript/confirm", response_model=C.TranscriptConfirmOut)
+def confirm_transcript(
+    payload: C.TranscriptConfirmIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    user_id = user["user_id"]
+    transcript = store.get_voice_transcript(user_id, payload.transcript_id)
+    if not transcript:
+        fail(404, "transcript_not_found", "转写草稿不存在")
+    if transcript["confirmed"]:
+        fail(409, "transcript_already_confirmed", "该转写草稿已确认")
+    cached = store.get_turn_response(user_id, payload.request_id)
+    if cached and cached.get("messages"):
+        return {"message": cached["messages"][-1], "state": "confirmed"}
+    store.mark_transcript_confirmed(user_id, payload.transcript_id, payload.mode)
+    stored = store.add_messages(user_id, payload.mode, [{
+        "speaker": "user", "text": transcript["text"], "mood": "neutral",
+    }])
+    message = stored[-1] if stored else {}
+    store.save_turn_response(user_id, payload.request_id, payload.mode, {"messages": stored})
+    return {"message": message, "state": "confirmed"}
+
+
+@app.get("/v1/room/watch", response_model=C.WatchRoomOut)
+def watch_room(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return store.watch_room_state(user["user_id"])
+
+
+@app.get("/health")
+def health_alias() -> dict[str, str]:
+    """安卓 ApiRepository.ping() 使用 /health，与 /healthz 等价。"""
+    return {"status": "ok"}
+
+
+@app.post("/v1/tasks/{task_id}", response_model=C.Task)
+def reschedule_task(
+    task_id: str, payload: C.RescheduleTaskIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    task = store.get_task(user["user_id"], task_id)
+    if not task:
+        fail(404, "not_found", "任务不存在")
+    check_day(payload.due_date, "due_date")
+    with store.db() as conn:
+        conn.execute(
+            "UPDATE tasks SET due_date=? WHERE id=? AND user_id=?",
+            (payload.due_date, task_id, user["user_id"]),
+        )
+        store.bump_version(user["user_id"], conn)
+    return store.get_task(user["user_id"], task_id)  # type: ignore[return-value]
+
+
+@app.post("/v1/reminders/{reminder_id}/resume", response_model=C.ResumeReminderOut)
+def resume_reminder(
+    reminder_id: str, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    reminder = store.set_reminder_status(
+        user["user_id"], reminder_id, "scheduled", bump_revision=True
+    )
+    if not reminder:
+        fail(404, "not_found", "提醒不存在")
+    store.record_reminder_event(user["user_id"], reminder, "resumed", "用户恢复提醒")
+    events: list[dict[str, Any]] = []
+    for item in store.list_reminders(user["user_id"]):
+        if item["id"] == reminder_id:
+            events = item["events"]
+            break
+    return {
+        "id": reminder_id, "status": "scheduled", "events": events,
+    }

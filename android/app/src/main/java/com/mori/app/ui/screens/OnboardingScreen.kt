@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mori.app.data.OnboardingAnswers
 import com.mori.app.ui.components.DemoBadge
 import com.mori.app.ui.theme.Cream
 import com.mori.app.ui.theme.CreamCard
@@ -49,6 +50,7 @@ private val INTERESTS = listOf("阅读", "摄影", "运动", "音乐", "科研",
 private val RESEARCH = listOf("人工智能", "心理学", "生物", "经济", "文学", "暂未确定")
 private val CONCERNS = listOf("学业压力", "经济压力", "情感困扰", "社交焦虑", "睡眠问题")
 private val SPORTS = listOf("散步", "跑步", "球类", "瑜伽", "几乎没有")
+private val PRESSURE_LEVELS = listOf("无", "轻度", "中度", "较重")
 
 /**
  * 四步问卷。修复项：全跳过时不得写入"平静/reading/科研/散步"等默认值。
@@ -58,7 +60,7 @@ private val SPORTS = listOf("散步", "跑步", "球类", "瑜伽", "几乎没�
 fun OnboardingScreen(
     initialDisplayName: String = "MORI 用户",
     realMode: Boolean = false,
-    onFinish: (displayName: String, skipped: Boolean, draft: String) -> Unit
+    onFinish: (displayName: String, skipped: Boolean, draft: String, answers: OnboardingAnswers) -> Unit
 ) {
     var step by remember { mutableIntStateOf(0) }
     var nickname by remember { mutableStateOf(initialDisplayName) }
@@ -67,10 +69,26 @@ fun OnboardingScreen(
     var research by remember { mutableStateOf(setOf<String>()) }
     var concerns by remember { mutableStateOf(setOf<String>()) }
     var sports by remember { mutableStateOf(setOf<String>()) }
+    var emotionalPressure by remember { mutableStateOf<String?>(null) }
+    var financialPressure by remember { mutableStateOf<String?>(null) }
+    var heightText by remember { mutableStateOf("") }
+    var weightText by remember { mutableStateOf("") }
     var draftEdited by remember { mutableStateOf<String?>(null) }
     var answeredAny by remember { mutableStateOf(false) }
 
     val draft = draftEdited ?: buildDraft(mood, interests, research, concerns, sports)
+
+    fun buildAnswers() = OnboardingAnswers(
+        mood = mood,
+        interests = interests.toList(),
+        researchTopics = research.toList(),
+        concerns = concerns.toList(),
+        emotionalPressure = emotionalPressure,
+        financialPressure = financialPressure,
+        favoriteSports = sports.toList(),
+        heightCm = heightText.toDoubleOrNull(),
+        weightKg = weightText.toDoubleOrNull()
+    )
 
     Column(Modifier.fillMaxSize().background(Cream).padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
@@ -106,10 +124,19 @@ fun OnboardingScreen(
                 2 -> OnboardStep("压力与情绪", "这部分可以跳过，不会强迫回答。") {
                     ChoiceChips("最近在意的事", CONCERNS, concerns) { concerns = toggle(concerns, it); answeredAny = true }
                     Spacer(Modifier.height(8.dp))
+                    ChoiceChips("情感压力（可跳过）", PRESSURE_LEVELS, emotionalPressure?.let { setOf(it) } ?: emptySet()) {
+                        emotionalPressure = it; answeredAny = true
+                    }
+                    ChoiceChips("经济压力（可跳过）", PRESSURE_LEVELS, financialPressure?.let { setOf(it) } ?: emptySet()) {
+                        financialPressure = it; answeredAny = true
+                    }
                     Text("敏感项可跳过，之后在日记里自愿补充。", fontSize = 12.sp, color = MutedInk)
                 }
                 3 -> OnboardStep("运动与基础生理", "这些信息只进入健康档案，可跳过。") {
                     ChoiceChips("喜欢的运动", SPORTS, sports) { sports = toggle(sports, it); answeredAny = true }
+                    Spacer(Modifier.height(8.dp))
+                    LabeledField("身高 cm（可跳过）", heightText) { heightText = it; answeredAny = true }
+                    LabeledField("体重 kg（可跳过）", weightText) { weightText = it; answeredAny = true }
                 }
                 else -> {
                     Text("第一章 · 认识自己", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ink)
@@ -135,7 +162,7 @@ fun OnboardingScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
                     shape = RoundedCornerShape(12.dp)) { Text("下一步") }
             } else {
-                Button(onClick = { onFinish(nickname, !answeredAny, draft) }, Modifier.fillMaxWidth(),
+                Button(onClick = { onFinish(nickname, !answeredAny, draft, buildAnswers()) }, Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
                     shape = RoundedCornerShape(12.dp)) { Text("确认保存，进入心理日记") }
             }

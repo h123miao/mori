@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 
 Role = Literal["physical", "psychological"]
 Mode = Literal["physical", "psychological", "group", "watch"]
@@ -132,6 +132,9 @@ class TopicItem(BaseModel):
     published_at: Optional[str] = None
     demo: bool
     source_kind: str = "example"  # real_github（真实原链接）/ example（新闻示例）/ real
+    topic: Optional[str] = None
+    freshness: str = "fresh"       # fresh / expired
+    source_status: str = "ok"      # ok / unavailable
 
 
 class SessionIn(BaseModel):
@@ -157,9 +160,11 @@ class AccountOut(BaseModel):
 
 
 class VoiceTranscript(BaseModel):
+    id: Optional[str] = None
     text: str
     mode_used: Literal["mock", "live", "local"]
     draft: bool = True
+    confirmed: bool = False
     note: str = ""
 
 
@@ -211,6 +216,16 @@ class ModelTestOut(BaseModel):
     message: str
 
 
+class SharedModelIn(BaseModel):
+    api_key: SecretStr = Field(min_length=1, max_length=512)
+
+
+class SharedModelOut(BaseModel):
+    roles: list[Role]
+    model_status: Literal["live"]
+    model: str
+
+
 class ChatTurnIn(BaseModel):
     request_id: str
     text: Optional[str] = None
@@ -252,6 +267,7 @@ class ChatTurnOut(BaseModel):
     goal_suggestions: list[dict[str, Any]] = Field(default_factory=list)
     reminder_prompts: list[ReminderPrompt] = Field(default_factory=list)
     context_diagnostic: dict[str, Any] = Field(default_factory=dict)
+    journal_anchor_id: str | None = None
 
 
 class DiaryIn(BaseModel):
@@ -472,8 +488,121 @@ class TopicIn(BaseModel):
     url: Optional[str] = None
     published_at: Optional[str] = None
     demo: bool = False
+    topic: Optional[str] = None
+    source_status: Literal["ok", "unavailable"] = "ok"
 
 
 class ExampleSeedOut(BaseModel):
     seeded: int
     days: list[str]
+
+
+# ---------- 第六轮：断点人生书 / 语音 / 热点 / 小家 ----------
+
+class BookJobIn(BaseModel):
+    max_age: int = Field(ge=18, le=80)
+    target_chars: int = Field(default=60000, ge=1000, le=200000)
+    retry_on_failure: bool = True
+
+
+class BookContinueIn(BaseModel):
+    max_chapters: int = Field(default=8, ge=1, le=80)
+    retry_on_failure: bool = True
+
+
+class BookChapterBrief(BaseModel):
+    age: int
+    title: str
+    summary: str
+    status: str = "pending"
+    chars: int = 0
+
+
+class BookJobOut(BaseModel):
+    book_id: Optional[str] = None
+    role: Role
+    owner_user_id: Optional[str] = None
+    status: Literal["empty", "draft", "generating", "ready"]
+    next_age: int = 1
+    total_chars: int = 0
+    target_chars: int = 0
+    max_age: int = 0
+    chapters: list[BookChapterBrief] = Field(default_factory=list)
+    model_version: Optional[str] = None
+    provider: Optional[str] = None
+    verified_date: Optional[str] = None
+    notice: Optional[str] = None
+
+
+class CompanionOut(BaseModel):
+    """GET /v1/companions 单条（在 Companion 基础上补充安卓需要的进度字段）。"""
+
+    role: Role
+    name: str
+    age: int
+    keywords: list[str]
+    book_status: Literal["empty", "ready"]
+    can_edit: bool
+    model_status: str
+    book_progress: int = 0
+    book_updated_at: Optional[str] = None
+    book_max_age: int = 0
+
+
+class SynthesizeIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    role: Role
+    voice: Optional[str] = None
+
+
+class SynthesizeOut(BaseModel):
+    audio_base64: Optional[str] = None
+    audio_mime: str = "audio/mpeg"
+    mode_used: Literal["mock", "live"]
+    note: str = ""
+
+
+class TranscriptConfirmIn(BaseModel):
+    transcript_id: str
+    request_id: str
+    mode: Literal["physical", "psychological"]
+
+
+class TranscriptConfirmOut(BaseModel):
+    message: Message
+    state: Literal["confirmed"] = "confirmed"
+
+
+class WatchBubble(BaseModel):
+    role: str
+    text: str
+    mood: Mood
+
+
+class MoodTagOut(BaseModel):
+    role: str
+    mood: Mood
+    basis: Literal["self_report", "wearable", "fictional", "none"]
+    source: Optional[str] = None
+
+
+class WatchRoomOut(BaseModel):
+    bubbles: list[WatchBubble]
+    mood_tags: list[MoodTagOut]
+    physical_outfit: str = ""
+    psychological_outfit: str = ""
+
+
+class TopicInterestOut(BaseModel):
+    topic_id: str
+    interested: bool
+
+
+class RescheduleTaskIn(BaseModel):
+    due_date: str
+
+
+class ResumeReminderOut(BaseModel):
+    id: str
+    status: ReminderStatus
+    events: list[ReminderEventOut] = Field(default_factory=list)
