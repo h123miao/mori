@@ -131,7 +131,7 @@ data class BookJob(
         get() = if (targetChars <= 0) 0 else (totalChars * 100 / targetChars).coerceIn(0, 100)
 
     val canContinue: Boolean
-        get() = status == "generating" && nextAge <= maxAge
+        get() = status in setOf("draft", "generating", "failed") && nextAge <= maxAge
 }
 
 data class Milestone(

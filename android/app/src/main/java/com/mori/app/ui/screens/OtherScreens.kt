@@ -135,7 +135,7 @@ fun ExploreScreen(repo: MoriRepository) {
                             bookBusy = c.role
                             val r = if (job == null || job.status == "empty")
                                 repo.bookStart(c.role, 30, 60000)
-                            else repo.bookContinue(c.role, 6)
+                            else repo.bookContinue(c.role, 1)
                             when (r) {
                                 is ServiceResult.Ok -> {
                                     bookJobs = bookJobs + (c.role to r.data)
@@ -145,11 +145,16 @@ fun ExploreScreen(repo: MoriRepository) {
                             }
                             bookBusy = ""
                         }
-                    }, Modifier.height(36.dp), enabled = bookBusy.isEmpty(),
+                    }, Modifier.height(36.dp), enabled = bookBusy.isEmpty() && job?.status != "ready",
                         colors = ButtonDefaults.buttonColors(containerColor = accent),
                         shape = RoundedCornerShape(10.dp)) {
-                        Text(if (bookBusy == c.role) "处理中…" else if (job?.canContinue == true) "继续生成" else "开始生成",
-                            fontSize = 12.sp)
+                        val label = when {
+                            bookBusy == c.role -> "处理中…"
+                            job?.status == "ready" -> "生成完成"
+                            job?.canContinue == true -> "继续生成"
+                            else -> "开始生成"
+                        }
+                        Text(label, fontSize = 12.sp)
                     }
                     OutlinedButton(onClick = {
                         coroutineScope.launch { refreshBookJobs() }

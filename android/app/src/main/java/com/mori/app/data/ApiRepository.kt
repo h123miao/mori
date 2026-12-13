@@ -707,9 +707,9 @@ class ApiRepository(
     private fun parseBookJob(role: String, json: JSONObject): BookJob {
         val chapters = json.optJSONArray("chapters") ?: JSONArray()
         return BookJob(
-            bookId = json.optString("book_id").ifBlank { null },
+            bookId = json.str("book_id"),
             role = json.optString("role").ifBlank { role },
-            ownerUserId = json.optString("owner_user_id").ifBlank { null },
+            ownerUserId = json.str("owner_user_id"),
             status = json.optString("status", "empty"),
             nextAge = json.optInt("next_age", 1),
             totalChars = json.optInt("total_chars", 0),
@@ -719,7 +719,7 @@ class ApiRepository(
                 val c = chapters.getJSONObject(i)
                 BookChapter(c.optInt("age"), c.optString("title"), c.optString("summary"))
             },
-            notice = json.optString("notice").ifBlank { null }
+            notice = json.str("notice")
         )
     }
 
