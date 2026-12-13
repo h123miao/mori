@@ -189,6 +189,20 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@app.post("/internal/v1/journal")
+def journal(payload: dict[str, Any]) -> dict[str, Any]:
+    clean = _record("/internal/v1/journal", payload)
+    notes = clean.get("notes", [])
+    # Mock 供应商只整理用户原话；不编造感受和待办（待办由本人在 App 端主动添加）。
+    return {
+        "summary": "\n".join(str(n) for n in notes)[:2000],
+        "feelings": "",
+        "todos": [],
+        "companion_message": "这些是你刚才分享的事情。等你想聊时，我还在。",
+        "mode_used": "mock",
+    }
+
+
 @app.post("/internal/v1/model/test")
 def model_test(payload: dict[str, Any]) -> dict[str, Any]:
     clean = _record("/internal/v1/model/test", payload)

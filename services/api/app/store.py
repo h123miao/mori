@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS journal_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_journal_user_day ON journal_entries(user_id, day);
 
+-- 手账待办转计划：同一条待办（user+entry+todo）只允许创建一条任务，重试返回原任务。
+CREATE TABLE IF NOT EXISTS todo_plans (
+    user_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    todo_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, entry_id, todo_id)
+);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     token TEXT UNIQUE NOT NULL,
@@ -1034,6 +1044,71 @@ def confirm_task(
         )
         bump_version(user_id, conn)
     return response
+
+
+# ---------- 手账正文与待办转计划（第七轮 · 目标与报告） ----------
+
+def journals_in_window(user_id: str, start: str, end: str) -> list[dict[str, Any]]:
+    """账户内已保存手账正文（按 day 窗口），用于心理报告聚合。
+
+    只返回本账户、已落库的手账；示例/仿真数据不通过本通道进入报告统计。
+    """
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id,day,role,summary,feelings,todos_json,mode_used,companion_message "
+            "FROM journal_entries WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day,rowid",
+            (user_id, start, end),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["todos"] = json.loads(row["todos_json"])
+        result.append(item)
+    return result
+
+
+def get_todo_plan(user_id: str, entry_id: str, todo_id: str) -> dict[str, Any] | None:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM todo_plans WHERE user_id=? AND entry_id=? AND todo_id=?",
+            (user_id, entry_id, todo_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_plan_from_todo(
+    user_id: str, entry_id: str, todo_id: str, scope: str, title: str, due_date: str
+) -> tuple[dict[str, Any], bool]:
+    """把一条已保存手账待办转成短期任务。
+
+    以 (user_id, entry_id, todo_id) 为幂等键：重复调用只创建一次，返回 (task, created)。
+    同一事务内完成“查重 + 建任务 + 记映射”，避免并发重复创建。
+    """
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT task_id FROM todo_plans WHERE user_id=? AND entry_id=? AND todo_id=?",
+            (user_id, entry_id, todo_id),
+        ).fetchone()
+        if existing:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id=? AND user_id=?",
+                (existing["task_id"], user_id),
+            ).fetchone()
+            return _task(row), False  # type: ignore[arg-type]
+        task_id = new_id("tsk")
+        conn.execute(
+            "INSERT INTO tasks (id,user_id,scope,horizon,title,due_date,status,parent_id,created_at) "
+            "VALUES (?,?,?,?,?,?, 'pending', NULL, ?)",
+            (task_id, user_id, scope, "short", title, due_date, now_iso()),
+        )
+        conn.execute(
+            "INSERT INTO todo_plans (user_id,entry_id,todo_id,task_id,created_at) VALUES (?,?,?,?,?)",
+            (user_id, entry_id, todo_id, task_id, now_iso()),
+        )
+        bump_version(user_id, conn)
+        row = conn.execute("SELECT * FROM tasks WHERE id=? AND user_id=?", (task_id, user_id)).fetchone()
+    return _task(row), True  # type: ignore[arg-type]
 
 
 # ---------- 穿戴记录 ----------

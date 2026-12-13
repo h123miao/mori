@@ -94,6 +94,7 @@ class Report(BaseModel):
     demo_rows: list[ReportRow] = Field(default_factory=list)
     example_rows: list[ReportRow] = Field(default_factory=list)
     has_example_data: bool = False
+    has_journal_data: bool = False
 
 
 class Companion(BaseModel):

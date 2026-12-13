@@ -111,6 +111,29 @@ data class Companion(
 
 data class BookChapter(val age: Int, val title: String, val summary: String)
 
+/**
+ * 断点人生书任务（第 07 轮）：对应业务 /v1/companions/{role}/book/start|progress|continue 的 BookJobOut。
+ * 只承载逐龄摘要与进度，不含长篇正文；ownerUserId 用于向用户展示归属，App 不据此做鉴权。
+ */
+data class BookJob(
+    val bookId: String? = null,
+    val role: String,
+    val ownerUserId: String? = null,
+    val status: String = "empty",        // empty | draft | generating | ready
+    val nextAge: Int = 1,
+    val totalChars: Int = 0,
+    val targetChars: Int = 0,
+    val maxAge: Int = 0,
+    val chapters: List<BookChapter> = emptyList(),
+    val notice: String? = null
+) {
+    val progress: Int
+        get() = if (targetChars <= 0) 0 else (totalChars * 100 / targetChars).coerceIn(0, 100)
+
+    val canContinue: Boolean
+        get() = status == "generating" && nextAge <= maxAge
+}
+
 data class Milestone(
     val icon: String,
     val title: String,

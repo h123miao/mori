@@ -186,6 +186,35 @@ def _diaries_in_period(user_id: str, start: date, end: date, kind: str) -> list[
     ]
 
 
+def _journal_rows(journals: list[dict[str, Any]], limit: int = 160) -> list[dict[str, Any]]:
+    """把账户内已保存的手账正文转成报告行。
+
+    来源统一标注 self_report，data_kind=journal（区别于三类日记 diary 与示例数据）；
+    mode_used 仅作可解释标注，Mock 生成但本人确认保存的手账仍是本人的自述记录。
+    """
+    rows: list[dict[str, Any]] = []
+    if not journals:
+        return [_row("已保存手账", None, None, "self_report", None, "journal")]
+    for entry in journals:
+        day = entry["day"]
+        rows.append(_row(
+            f"手账 · {day}（{entry['role']}）",
+            entry.get("summary") or None, None, "self_report", day, "journal",
+        ))
+        if entry.get("feelings"):
+            rows.append(_row(
+                f"感受 · {day}", entry["feelings"][:limit], None, "self_report", day, "journal",
+            ))
+        todos = entry.get("todos") or []
+        if todos:
+            rows.append(_row(
+                f"待办 · {day}",
+                "、".join(f"{t.get('title', '')}{'✓' if t.get('done') else ''}" for t in todos),
+                None, "self_report", day, "journal",
+            ))
+    return rows
+
+
 def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) -> dict[str, Any]:
     user_id = user["user_id"]
     start, end, prev_start, prev_end = period_bounds(period, anchor)
@@ -196,6 +225,7 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
     demo = [r for r in records if r["source"] == "demo"]
     grouped = _group(real)
     diaries = _diaries_in_period(user_id, start, end, "psychological")
+    journals = store.journals_in_window(user_id, start_s, end_s) if scope == "psychological" else []
 
     sections: list[dict[str, Any]] = []
     if scope == "physical" and period == "daily":
@@ -258,6 +288,8 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
                     diary["day"], "example" if diary.get("is_example") else "self_report",
                 ))
         sections.append(_section("day_log", "当天记录", day_rows))
+        if journals:
+            sections.append(_section("journal_notes", "我的手账（已保存正文）", _journal_rows(journals)))
     elif scope == "psychological" and period == "monthly":
         sections.append(_section("wearable_mood", "穿戴情绪与状态", _physical_rows(grouped, list(MOOD_METRICS))))
         tag_counts = Counter(r["value"] for r in grouped.get("emotion_tag", []) if r.get("value") is not None)
@@ -270,6 +302,8 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
             tagged = [d for d in diaries if d.get("archive_tag") == tag]
             summary_rows.append(_row(_archive_label(tag), "、".join(d["title"] for d in tagged) or None, None, "self_report"))
         sections.append(_section("diary_summary", "日记汇总", summary_rows))
+        if journals:
+            sections.append(_section("journal_notes", "本月手账（已保存正文）", _journal_rows(journals)))
     else:  # psychological yearly
         sections.append(_section("wearable_mood", "穿戴情绪与状态", _physical_rows(grouped, list(MOOD_METRICS))))
         for tag in ("milestone", "people", "book", "hobby"):
@@ -280,6 +314,8 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
             section_id = {"milestone": "milestones", "people": "people", "book": "books", "hobby": "hobbies"}[tag]
             label = {"people": "朋友", "book": "书", "hobby": "爱好", "milestone": "人生大事"}[tag]
             sections.append(_section(section_id, label, rows))
+        if journals:
+            sections.append(_section("journal_notes", "年度手账（已保存正文）", _journal_rows(journals)))
 
     example_rows = [_diary_row(d) for d in diaries if d.get("is_example")]
     return {
@@ -296,6 +332,7 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
         "demo_rows": _demo_rows(demo),
         "example_rows": example_rows,
         "has_example_data": bool(example_rows),
+        "has_journal_data": bool(journals),
     }
 
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mori.app.data.BookJob
 import com.mori.app.data.Companion
 import com.mori.app.data.DiaryEntry
 import com.mori.app.data.MoriRepository
@@ -65,23 +67,24 @@ fun ExploreScreen(repo: MoriRepository) {
     var apiKey by remember { mutableStateOf("") }
     var testResult by remember { mutableStateOf("尚未测试") }
     var companions by remember { mutableStateOf(emptyList<Companion>()) }
+    // 第 07 轮：按角色维护可追踪人生书任务；只有摘要/进度，不含正文。
+    var bookJobs by remember { mutableStateOf(emptyMap<String, BookJob>()) }
+    var bookBusy by remember { mutableStateOf("") }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        when (val r = repo.getCompanions()) { is ServiceResult.Ok -> companions = r.data; else -> {} }
-        // 第 06 轮：用专用端点 GET /v1/companions/{role}/book 刷新两位搭子的人生书进度/失败态
-        companions.forEach { c ->
-            when (val b = repo.getBook(c.role)) {
-                is ServiceResult.Ok -> companions = companions.map { item ->
-                    if (item.role == c.role) item.copy(
-                        bookStatus = b.data.status, bookProgress = b.data.progress,
-                        bookChapters = b.data.chapters, bookMaxAge = b.data.maxAge,
-                        bookUpdatedAt = b.data.verifiedDate
-                    ) else item
-                }
+    suspend fun refreshBookJobs() {
+        listOf("physical", "psychological").forEach { role ->
+            when (val b = repo.bookProgress(role)) {
+                is ServiceResult.Ok -> bookJobs = bookJobs + (role to b.data)
                 else -> {}
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        when (val r = repo.getCompanions()) { is ServiceResult.Ok -> companions = r.data; else -> {} }
+        // 第 07 轮：改用 GET /v1/companions/{role}/book/progress 读取进度与逐龄摘要。
+        refreshBookJobs()
     }
 
     Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
@@ -89,50 +92,70 @@ fun ExploreScreen(repo: MoriRepository) {
         Text("探索", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
         Spacer(Modifier.height(18.dp))
 
-        SectionTitle("两本人生书 · 按年龄摘要")
+        SectionTitle("两本人生书 · 逐龄摘要与进度")
+        Spacer(Modifier.height(6.dp))
+        Text("探索 → 人生卡 → 生成 → 逐龄查看 → 继续生成；断点从未完成章恢复，重复开始复用当前任务。",
+            fontSize = 11.sp, color = MutedInk)
         Spacer(Modifier.height(10.dp))
         companions.forEach { c ->
             val accent = if (c.role == "physical") DeepGreen else WarmOrange
             val bg = if (c.role == "physical") PaleGreen else PaleOrange
+            val job = bookJobs[c.role]
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(bg).padding(16.dp)) {
                 Text("${c.name} · ${c.age} 岁 · ${c.role}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = accent)
                 Spacer(Modifier.height(4.dp))
                 Text(c.keywords.joinToString(" · "), fontSize = 12.sp, color = MutedInk)
                 Spacer(Modifier.height(8.dp))
-                when (c.bookStatus) {
-                    "ready" -> {
-                        Text("人生书：已生成（可到 ${c.bookMaxAge} 岁）", fontSize = 12.sp, color = DeepGreen)
-                        c.bookChapters.take(2).forEach { ch ->
-                            Text("· ${ch.age} 岁《${ch.title}》：${ch.summary}", fontSize = 11.sp, color = MutedInk)
-                        }
-                    }
-                    "generating" -> {
-                        Text("人生书：生成中 ${c.bookProgress}%", fontSize = 12.sp, color = WarmOrange)
+                when {
+                    job == null || job.status == "empty" -> Text("人生书：尚未生成", fontSize = 12.sp, color = MutedInk)
+                    else -> {
+                        Text("人生书：${job.status}　进度 ${job.progress}%（${job.totalChars}/${job.targetChars} 字）",
+                            fontSize = 12.sp, color = accent)
                         Spacer(Modifier.height(4.dp))
                         Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                             .background(CreamCard)) {
-                            Box(Modifier.fillMaxWidth(c.bookProgress / 100f).height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)).background(WarmOrange))
+                            Box(Modifier.fillMaxWidth(job.progress / 100f).height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)).background(accent))
                         }
-                        Text("进度来自 GET /v1/companions/${c.role}/book", fontSize = 10.sp, color = MutedInk)
+                        Spacer(Modifier.height(4.dp))
+                        Text("下一个断点：${job.nextAge} 岁 / 共 ${job.maxAge} 岁", fontSize = 11.sp, color = MutedInk)
+                        // 逐龄摘要：只展示业务返回的摘要，_LONG_正文从不下发到 App。
+                        job.chapters.filter { it.summary.isNotBlank() }.take(6).forEach { ch ->
+                            Text("· ${ch.age} 岁《${ch.title}》：${ch.summary}", fontSize = 11.sp, color = MutedInk)
+                        }
+                        job.notice?.let {
+                            Spacer(Modifier.height(2.dp)); Text(it, fontSize = 10.sp, color = WarmOrange)
+                        }
                     }
-                    "failed" -> Text("人生书：生成失败，可重试", fontSize = 12.sp, color = WarmOrange)
-                    else -> Text("人生书：尚未生成", fontSize = 12.sp, color = MutedInk)
-                }
-                c.bookUpdatedAt?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text("更新于 $it", fontSize = 10.sp, color = MutedInk)
                 }
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = {
-                    coroutineScope.launch {
-                        when (val r = repo.generateBook(c.role, 30)) {
-                            is ServiceResult.Ok -> companions = companions.map { if (it.role == c.role) r.data else it }
-                            is ServiceResult.Err -> testResult = "生成失败：${r.message}"
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        coroutineScope.launch {
+                            bookBusy = c.role
+                            val r = if (job == null || job.status == "empty")
+                                repo.bookStart(c.role, 30, 60000)
+                            else repo.bookContinue(c.role, 6)
+                            when (r) {
+                                is ServiceResult.Ok -> {
+                                    bookJobs = bookJobs + (c.role to r.data)
+                                    testResult = "人生书已更新：${c.name}（${r.data.status}，断点 ${r.data.nextAge} 岁）"
+                                }
+                                is ServiceResult.Err -> testResult = "人生书失败：${r.message}"
+                            }
+                            bookBusy = ""
                         }
+                    }, Modifier.height(36.dp), enabled = bookBusy.isEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        shape = RoundedCornerShape(10.dp)) {
+                        Text(if (bookBusy == c.role) "处理中…" else if (job?.canContinue == true) "继续生成" else "开始生成",
+                            fontSize = 12.sp)
                     }
-                }, Modifier.height(36.dp), colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(10.dp)) { Text("生成到 30 岁", fontSize = 12.sp) }
+                    OutlinedButton(onClick = {
+                        coroutineScope.launch { refreshBookJobs() }
+                    }, Modifier.height(36.dp), enabled = bookBusy.isEmpty(),
+                        shape = RoundedCornerShape(10.dp)) { Text("刷新进度", fontSize = 12.sp) }
+                }
             }
             Spacer(Modifier.height(10.dp))
         }

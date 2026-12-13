@@ -701,6 +701,44 @@ class ApiRepository(
             )
         }
 
+    // ---------------- 第 07 轮：可追踪断点人生书任务流 ----------------
+
+    /** 解析 BookJobOut；chapters 只含逐龄摘要，不含正文。 */
+    private fun parseBookJob(role: String, json: JSONObject): BookJob {
+        val chapters = json.optJSONArray("chapters") ?: JSONArray()
+        return BookJob(
+            bookId = json.optString("book_id").ifBlank { null },
+            role = json.optString("role").ifBlank { role },
+            ownerUserId = json.optString("owner_user_id").ifBlank { null },
+            status = json.optString("status", "empty"),
+            nextAge = json.optInt("next_age", 1),
+            totalChars = json.optInt("total_chars", 0),
+            targetChars = json.optInt("target_chars", 0),
+            maxAge = json.optInt("max_age", 0),
+            chapters = (0 until chapters.length()).map { i ->
+                val c = chapters.getJSONObject(i)
+                BookChapter(c.optInt("age"), c.optString("title"), c.optString("summary"))
+            },
+            notice = json.optString("notice").ifBlank { null }
+        )
+    }
+
+    override suspend fun bookStart(role: String, maxAge: Int, targetChars: Int): ServiceResult<BookJob> {
+        val body = JSONObject()
+            .put("max_age", maxAge)
+            .put("target_chars", targetChars)
+            .toString()
+        return servicePost("/v1/companions/$role/book/start", body) { parseBookJob(role, it) }
+    }
+
+    override suspend fun bookProgress(role: String): ServiceResult<BookJob> =
+        serviceGet("/v1/companions/$role/book/progress") { parseBookJob(role, it) }
+
+    override suspend fun bookContinue(role: String, maxChapters: Int): ServiceResult<BookJob> {
+        val body = JSONObject().put("max_chapters", maxChapters).toString()
+        return servicePost("/v1/companions/$role/book/continue", body) { parseBookJob(role, it) }
+    }
+
     /** 提醒列表：GET /v1/reminders */
     override suspend fun getReminders(): ServiceResult<List<Reminder>> =
         serviceGet("/v1/reminders") { json ->

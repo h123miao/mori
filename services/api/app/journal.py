@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import clock, companion_client, store
 from .auth import current_user, fail
+from .contracts import Task as TaskDTO
 
 router = APIRouter(tags=["journal"])
 ROLE = Literal["physical", "psychological"]
@@ -204,6 +205,8 @@ def generate(payload: JournalGenerate, user=Depends(current_user)):
             (entry["id"], user_id, day, payload.role, payload.anchor_id, entry["summary"], entry["feelings"],
              json.dumps(entry["todos"], ensure_ascii=False), entry["companion_message"], entry["mode_used"]),
         )
+        # 手账正文进入心理报告：保存后必须让该账户的报告缓存失效。
+        store.bump_version(user_id, conn)
         return _entry(_find_generated(conn, user_id, payload))
 
 
@@ -226,5 +229,37 @@ def update_entry(entry_id: str, payload: JournalEdit, user=Depends(current_user)
             (payload.summary, payload.feelings, json.dumps(payload.model_dump()["todos"], ensure_ascii=False),
              user_id, entry_id),
         )
+        store.bump_version(user_id, conn)
         row = conn.execute("SELECT * FROM journal_entries WHERE user_id=? AND id=?", (user_id, entry_id)).fetchone()
     return _entry(row)
+
+
+class PlanFromTodoOut(BaseModel):
+    task: TaskDTO
+    created: bool
+
+
+@router.post("/entries/{entry_id}/todos/{todo_id}/plan", response_model=PlanFromTodoOut)
+def plan_from_todo(entry_id: str, todo_id: str, user=Depends(current_user)):
+    """把一条已保存手账待办转成短期计划任务。
+
+    - 归属：只允许把手账属于本账户的待办加入计划（越权 404）。
+    - 幂等：同一 (账户, 手账, 待办) 只创建一条任务；重复调用返回原任务，created=false。
+    - 完成：任务状态只经 /v1/tasks/{id}/confirm 由本人确认；穿戴/心率/情绪读数不会改任务状态。
+    """
+    user_id = user["user_id"]
+    with store.db() as conn:
+        row = conn.execute(
+            "SELECT * FROM journal_entries WHERE user_id=? AND id=?", (user_id, entry_id)
+        ).fetchone()
+    if not row:
+        fail(404, "journal_not_found", "手账不存在")
+    todos = json.loads(row["todos_json"])
+    todo = next((t for t in todos if t.get("id") == todo_id), None)
+    if not todo:
+        fail(404, "journal_todo_not_found", "待办不存在")
+    # 手账的角色就是任务范围；截止日取手账当天，归入当期报告窗口。
+    task, created = store.create_plan_from_todo(
+        user_id, entry_id, todo_id, row["role"], todo["title"], row["day"]
+    )
+    return {"task": task, "created": created}

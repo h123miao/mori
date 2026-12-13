@@ -26,8 +26,8 @@ import httpx
 # 回放脚本是自包含的验收工具：只通过 HTTP 调用服务，不 import app。
 # 这样即使单独把本文件拷到干净机器、cwd 不是 services/api，也能直接运行。
 # 版本元数据在脚本内声明，并通过 GET /v1/version 与线上服务核对（不一致会在日志里标注）。
-ROUND = "round6/api"
-SCRIPT_VERSION = "1.3.0"
+ROUND = "round7/tasks-reports"
+SCRIPT_VERSION = "1.4.0"
 COMPANION_SERVICE_VERSION = "0.2.0"
 COMPANION_SERVICE_PROVIDER = "mock"
 
@@ -338,6 +338,50 @@ def main() -> int:
                 ))
                 check(f"{scope}/{period} 报告含来源与时间", bool(body.get("generated_at"))
                       and "coverage" in body and "has_demo_data" in body)
+        # 第七轮：手账待办转计划（只创建一次）+ 心理报告聚合手账正文
+        jnote = client.post(
+            "/v1/chat/psychological/turn", headers=auth,
+            json={"request_id": f"replay-jnote-{RUN_ID}", "text": "今天状态不错，之后想读论文。"},
+        ).json()
+        jbye = client.post(
+            "/v1/chat/psychological/turn", headers=auth,
+            json={"request_id": f"replay-jbye-{RUN_ID}", "text": "那我累了，拜拜"},
+        ).json()
+        anchor = jbye.get("journal_anchor_id")
+        check("结束语返回手账锚点", bool(anchor))
+        if anchor:
+            generated = client.post(
+                "/v1/journal/generate", headers=auth,
+                json={"role": "psychological", "anchor_id": anchor},
+            ).json()
+            # mock 供应商不编造待办，由本人主动编辑加入一条待办（真实入口）。
+            journal = show("PATCH 手账：本人编辑加入待办", client.patch(
+                f"/v1/journal/entries/{generated['id']}", headers=auth,
+                json={
+                    "summary": generated["summary"], "feelings": "平静",
+                    "todos": [{"id": "todo_replay_plan", "title": "阅读论文",
+                               "category_id": "study", "done": False}],
+                },
+            ))
+            todos = journal.get("todos", [])
+            check("手账含待办", bool(todos))
+            if todos:
+                todo = todos[0]
+                plan_url = f"/v1/journal/entries/{journal['id']}/todos/{todo['id']}/plan"
+                plan1 = show("POST 手账待办转计划（首次）", client.post(plan_url, headers=auth))
+                check("首次转计划 created=true", plan1.get("created") is True)
+                plan2 = show("POST 手账待办转计划（重试）", client.post(plan_url, headers=auth))
+                check("重试转计划幂等（同任务、created=false）",
+                      plan2.get("created") is False
+                      and plan2.get("task", {}).get("id") == plan1.get("task", {}).get("id"))
+            mind = show("GET /v1/reports/daily?scope=psychological（含手账）", client.get(
+                "/v1/reports/daily?scope=psychological", headers=auth
+            ))
+            check("心理日报标记含手账数据", mind.get("has_journal_data") is True)
+            check("心理日报含手账 section", any(
+                s["id"] == "journal_notes" for s in mind.get("sections", [])
+            ))
+
         seeded = show("POST /v1/examples/seed（明确标记的示例历史）", client.post(
             "/v1/examples/seed", headers=auth
         ))

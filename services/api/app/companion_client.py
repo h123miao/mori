@@ -310,8 +310,12 @@ def _mock_book_state(payload: dict[str, Any]) -> dict[str, Any]:
         }
         for age in range(1, max_age + 1)
     ]
+    # Owner must be part of the mock id too: two accounts with an identical
+    # persona must never share a book even on the offline/mock path.
+    owner = str(payload.get("owner_user_id") or "")
     return {
-        "book_id": f"mockbook-{role}-{max_age}-{target_chars}",
+        "book_id": f"mockbook-{owner}-{role}-{max_age}-{target_chars}",
+        "owner_user_id": owner or None,
         "role": role, "status": "draft", "next_age": 1,
         "total_chars": 0, "target_chars": target_chars,
         "chapters": chapters, "mode_used": "mock",

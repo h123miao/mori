@@ -1171,10 +1171,13 @@ def start_book(
     role = check_role(role)
     user_id = user["user_id"]
     companion = store.get_companion(user_id, role) or {}
+    config = store.provider_configs(user_id).get(role, {})
+    live_requested = bool(config.get("api_key"))
     fingerprint = "|".join([
         role, str(companion.get("name", "")), str(companion.get("age", "")),
         str(payload.max_age), str(payload.target_chars),
         ",".join(companion.get("keywords", [])),
+        "live" if live_requested else "mock",
     ])
     existing = store.get_book_job(user_id, role)
     # 幂等：同一账户+搭子+参数重复 start 返回同一任务，不重复生成正文。
@@ -1190,11 +1193,11 @@ def start_book(
         "target_chars": payload.target_chars,
         "retry_on_failure": payload.retry_on_failure,
     }
-    config = store.provider_configs(user_id).get(role, {})
-    if config.get("api_key"):
-        request["keywords"] = []
+    if live_requested:
         request["provider_config"] = config
     result = companion_client.book_start(request)
+    if live_requested and result.get("mode_used") != "live":
+        fail(503, "book_service_unavailable", "真实模型暂不可用，稍后重试生成人生书")
     returned_owner = result.get("owner_user_id")
     if returned_owner not in (None, user_id):
         fail(409, "book_owner_mismatch", "人生书归属与当前账户不一致，已拒绝写入")
@@ -1243,10 +1246,16 @@ def continue_book(
         "retry_on_failure": payload.retry_on_failure, "role": role,
         "owner_user_id": user_id,
     }
-    if config.get("api_key"):
+    local_mock = job["book_id"].startswith("mockbook-")
+    if config.get("api_key") and not local_mock:
         request["provider_config"] = config
-    result = companion_client.book_continue(request)
-    mode_used = result.get("mode_used", "mock")
+    result = ({"mode_used": "mock"} if local_mock else companion_client.book_continue(request))
+    if not local_mock and result.get("book_id") != job["book_id"]:
+        fail(503, "book_service_unavailable", "人生书暂无法续写，已保留当前进度")
+    if result.get("owner_user_id") not in (None, user_id):
+        fail(409, "book_owner_mismatch", "人生书归属与当前账户不一致，已拒绝写入")
+    if job.get("provider") != "mock-local" and result.get("mode_used") != "live":
+        fail(503, "book_service_unavailable", "真实模型暂不可用，已保留当前进度")
     chapters = [
         {
             "age": int(c.get("age", 0)), "title": str(c.get("title", "")),
@@ -1255,12 +1264,30 @@ def continue_book(
         }
         for c in result.get("chapters", job["chapters"])
     ]
+    next_age = int(result.get("next_age", job["next_age"]))
+    total_chars = int(result.get("total_chars", job["total_chars"]))
+    status = str(result.get("status", job["status"]))
+    # Mock 降级是无状态的替身，每次重建初始 state。为让"继续生成"在演示路径上
+    # 真实推进断点，按业务已持久化的 job 推进（真实模型路径不受影响）。
+    if local_mock and job.get("target_chars") and job.get("max_age"):
+        start_age = int(job.get("next_age", 1))
+        end_age = min(start_age + int(payload.max_chapters) - 1, int(job["max_age"]))
+        per_age = int(job["target_chars"]) // int(job["max_age"])
+        for ch in chapters:
+            if int(ch.get("age", 0)) <= end_age:
+                ch["status"] = "done"
+                ch["chars"] = per_age
+        next_age = min(start_age + int(payload.max_chapters), int(job["max_age"]) + 1)
+        total_chars = min(end_age * per_age, int(job["target_chars"]))
+        status = "ready" if next_age > int(job["max_age"]) else "generating"
+        result["notice"] = (str(result.get("notice") or "") +
+                            "；断点按本地替身推进，正文未生成（无真实模型）。").strip("；")
     updated = store.upsert_book_job(
         user_id, role,
         book_id=str(result.get("book_id", job["book_id"])),
-        status=str(result.get("status", job["status"])),
-        next_age=int(result.get("next_age", job["next_age"])),
-        total_chars=int(result.get("total_chars", job["total_chars"])),
+        status=status,
+        next_age=next_age,
+        total_chars=total_chars,
         target_chars=job["target_chars"], max_age=job["max_age"],
         chapters=chapters, fingerprint=job.get("request_fingerprint", ""),
         model_version=job.get("model_version"), provider=job.get("provider"),

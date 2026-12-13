@@ -572,6 +572,57 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
             if (c.bookStatus == "failed") "示例：本轮生成失败，可重试" else null))
     }
 
+    // ---- 第 07 轮：可追踪断点人生书（离线替身，逐龄摘要、不含正文） ----
+    private val demoBookJobs = mutableMapOf<String, BookJob>()
+
+    private fun demoAgeSummaries(role: String, name: String, maxAge: Int): List<BookChapter> =
+        (1..maxAge).map { age ->
+            BookChapter(age, "${age}岁：和$name 一起记住的一天",
+                "【示例】$name 在 ${age} 岁的一段虚构经历摘要，非真实个人信息。")
+        }
+
+    override suspend fun bookStart(role: String, maxAge: Int, targetChars: Int): ServiceResult<BookJob> {
+        val existing = demoBookJobs[role]
+        if (existing != null && existing.maxAge == maxAge && existing.targetChars == targetChars) {
+            return ServiceResult.Ok(existing)  // 幂等：重复 start 复用当前任务
+        }
+        val name = _companions.firstOrNull { it.role == role }?.name ?: "搭子"
+        val job = BookJob(
+            bookId = "demobook-$role-$maxAge", role = role, ownerUserId = "demo-account",
+            status = "generating", nextAge = 1, totalChars = 0, targetChars = targetChars,
+            maxAge = maxAge, chapters = demoAgeSummaries(role, name, maxAge),
+            notice = "离线替身示例：摘要为虚构内容，不用于真实人生记录。"
+        )
+        demoBookJobs[role] = job
+        return ServiceResult.Ok(job)
+    }
+
+    override suspend fun bookProgress(role: String): ServiceResult<BookJob> =
+        demoBookJobs[role]?.let { ServiceResult.Ok(it) }
+            ?: ServiceResult.Ok(BookJob(role = role, status = "empty"))
+
+    override suspend fun bookContinue(role: String, maxChapters: Int): ServiceResult<BookJob> {
+        val current = demoBookJobs[role] ?: return bookStart(role, 30, 60000)
+        val perAge = if (current.maxAge > 0) current.targetChars / current.maxAge else 0
+        val start = current.nextAge - 1
+        val built = current.chapters.toMutableList()
+        var chaptersDone = 0
+        var i = start
+        while (i < built.size && chaptersDone < maxChapters) {
+            built[i] = built[i]  // 摘要已在 start 时生成；这里推进断点与字数
+            i++; chaptersDone++
+        }
+        val nextAge = (i + 1).coerceAtMost(current.maxAge + 1)
+        val updated = current.copy(
+            chapters = built,
+            nextAge = nextAge,
+            totalChars = (perAge * i).coerceAtMost(current.targetChars),
+            status = if (i >= built.size) "ready" else "generating"
+        )
+        demoBookJobs[role] = updated
+        return ServiceResult.Ok(updated)
+    }
+
     override suspend fun getReminders(): ServiceResult.Ok<List<Reminder>> = ServiceResult.Ok(demoReminders)
 
     override suspend fun updateDiary(entryId: String, title: String?, body: String?): ServiceResult.Ok<DiaryEntry> {

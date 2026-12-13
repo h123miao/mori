@@ -85,7 +85,7 @@ async def provider_error_handler(_request: Request, exc: ProviderError) -> JSONR
     code = exc.code
     status = 400 if code in {
         "invalid_provider", "missing_api_key", "invalid_persona", "invalid_book_id", "book_not_found",
-        "invalid_audio", "capability_unavailable",
+        "invalid_audio", "capability_unavailable", "book_owner_mismatch", "book_owner_unconfirmed",
     } else 502
     return _error(code, exc.message, status)
 
@@ -140,8 +140,8 @@ def book_generate(request: BookGenerateRequest) -> BookState:
 
 
 @app.get("/internal/v1/book/{book_id}", response_model=BookState)
-def book_get(book_id: str) -> BookState:
-    return load_book(book_id)
+def book_get(book_id: str, owner_user_id: str | None = None) -> BookState:
+    return load_book(book_id, owner_user_id)
 
 
 @app.post("/internal/v1/journal", response_model=JournalContent)

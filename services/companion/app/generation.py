@@ -1066,11 +1066,37 @@ def generate_book(request: BookRequest) -> BookResponse:
 
 
 def _book_id(request: BookStartRequest) -> str:
-    raw = "|".join([
+    # Account is part of the identity: two accounts with an identical persona
+    # must never resolve to the same persisted book (round-7 defect fix).
+    parts = [
         request.role.value, request.name, str(request.age), str(request.max_age),
         str(request.target_chars), ",".join(request.keywords),
-    ])
+    ]
+    if request.owner_user_id:
+        mode = "mock" if select_provider(request.provider_config).is_mock else "live"
+        parts[:0] = [request.owner_user_id, mode]
+    raw = "|".join(parts)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _check_owner(state: "BookState", owner_user_id: str | None, *, action: str) -> None:
+    """Enforce account isolation on read/continue.
+
+    - Both sides carry an owner and differ -> mismatch (409 at the business layer).
+    - Persisted state has no owner (legacy data) but the caller does -> ownership
+      cannot be confirmed; refuse to let a new account silently take over old data.
+    - Caller has no owner (legacy direct caller) -> allowed for compatibility.
+    """
+    persisted = state.owner_user_id
+    if not owner_user_id and not persisted:
+        return
+    if not persisted:
+        raise ProviderError(
+            "book_owner_unconfirmed",
+            f"cannot {action} a legacy book whose owner is unconfirmed",
+        )
+    if persisted != owner_user_id:
+        raise ProviderError("book_owner_mismatch", f"book owner mismatch on {action}")
 
 
 def _book_path(book_id: str) -> Path:
@@ -1089,14 +1115,16 @@ def _save_book(state: BookState) -> None:
     tmp.replace(path)
 
 
-def load_book(book_id: str) -> BookState:
+def load_book(book_id: str, owner_user_id: str | None = None) -> BookState:
     path = _book_path(book_id)
     if not path.exists():
         raise ProviderError("book_not_found", "life book not found")
     try:
-        return BookState.model_validate_json(path.read_text(encoding="utf-8"))
+        state = BookState.model_validate_json(path.read_text(encoding="utf-8"))
     except Exception:
         raise ProviderError("book_corrupt", "life book state is unreadable")
+    _check_owner(state, owner_user_id, action="read")
+    return state
 
 
 _BOOK_LOCKS = tuple(Lock() for _ in range(32))
@@ -1111,7 +1139,8 @@ def start_book(request: BookStartRequest) -> BookState:
     bid = _book_id(request)
     with _book_lock(bid):
         if _book_path(bid).exists():
-            return load_book(bid)
+            # Reuse only if the persisted owner matches; otherwise fail closed.
+            return load_book(bid, request.owner_user_id)
         return _create_book(request, bid)
 
 
@@ -1121,6 +1150,7 @@ def _create_book(request: BookStartRequest, bid: str) -> BookState:
         book_id=bid,
         role=request.role,
         name=request.name,
+        owner_user_id=request.owner_user_id,
         status="draft",
         target_chars=request.target_chars,
         next_age=1,
@@ -1136,6 +1166,7 @@ def _create_book(request: BookStartRequest, bid: str) -> BookState:
             for age in range(1, request.max_age + 1)
         ],
         updated_at=_today(),
+        mode_used="mock" if select_provider(request.provider_config).is_mock else "live",
         model_used=(request.provider_config.model if request.provider_config else None),
     )
     _save_book(state)
@@ -1217,7 +1248,11 @@ def generate_book_chapters(request: BookGenerateRequest) -> BookState:
 
 
 def _generate_book_chapters(request: BookGenerateRequest) -> BookState:
-    state = load_book(request.book_id)
+    state = load_book(request.book_id, request.owner_user_id)
+    mode = "mock" if select_provider(request.provider_config).is_mock else "live"
+    if state.owner_user_id and state.mode_used != mode:
+        raise ProviderError("book_provider_mismatch", "Book continuation requires its original generation mode")
+    state.mode_used = mode
     n_chapters = max(1, len(state.chapters))
     # Ceiling division so the sum across chapters always reaches target_chars.
     per_chapter = max(600, -(-state.target_chars // n_chapters))

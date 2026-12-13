@@ -95,6 +95,19 @@ interface MoriRepository {
     suspend fun getBook(role: String): ServiceResult<BookState> =
         ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持人生书进度查询")
 
+    /**
+     * 第 07 轮：可追踪断点人生书任务流。重复 start 复用当前任务（幂等），
+     * progress 读取进度与逐龄摘要，continue 从 next_age 续写。
+     */
+    suspend fun bookStart(role: String, maxAge: Int, targetChars: Int): ServiceResult<BookJob> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持人生书启动")
+
+    suspend fun bookProgress(role: String): ServiceResult<BookJob> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持人生书进度查询")
+
+    suspend fun bookContinue(role: String, maxChapters: Int): ServiceResult<BookJob> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持人生书续写")
+
     /** 提醒列表（GET /v1/reminders）。 */
     suspend fun getReminders(): ServiceResult<List<Reminder>> =
         ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持提醒查询")

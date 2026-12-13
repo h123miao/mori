@@ -396,6 +396,9 @@ class BookStartRequest(BaseModel):
     keywords: list[str] = Field(default_factory=list, max_length=12)
     max_age: int = Field(ge=18, le=80)
     target_chars: int = Field(default=60000, ge=1000, le=200000)
+    # Account isolation: two accounts with the SAME persona must not share a book.
+    # Optional for backward compatibility with legacy direct callers.
+    owner_user_id: Optional[str] = Field(default=None, max_length=128)
     provider_config: Optional[ProviderConfig] = None
 
     @model_validator(mode="after")
@@ -439,6 +442,8 @@ class BookState(BaseModel):
     book_id: str
     role: Role
     name: str
+    # Persisted owner; returned to the business layer for ownership checks.
+    owner_user_id: Optional[str] = Field(default=None, max_length=128)
     status: Literal["draft", "generating", "ready"] = "draft"
     target_chars: int
     total_chars: int = 0
@@ -448,6 +453,7 @@ class BookState(BaseModel):
     chapters: list[BookChapter] = Field(default_factory=list)
     updated_at: str = ""
     last_error: Optional[str] = Field(default=None, max_length=80)
+    mode_used: Literal["live", "mock"] = "mock"
     # Model identifier recorded for acceptance evidence; never a key.
     model_used: Optional[str] = Field(default=None, max_length=120)
 
@@ -455,6 +461,8 @@ class BookState(BaseModel):
 class BookGenerateRequest(BaseModel):
     book_id: str = Field(min_length=1, max_length=120)
     max_chapters: int = Field(default=8, ge=1, le=80)
+    # Ownership check on continue: must match the state's owner when both present.
+    owner_user_id: Optional[str] = Field(default=None, max_length=128)
     provider_config: Optional[ProviderConfig] = None
     # When true a failed chapter is retried once with the same provider.
     retry_on_failure: bool = True
