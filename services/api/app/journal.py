@@ -239,6 +239,28 @@ class PlanFromTodoOut(BaseModel):
     created: bool
 
 
+class PlanStatusOut(BaseModel):
+    entry_id: str
+    todo_id: str
+    joined: bool
+    task: TaskDTO | None = None
+
+
+@router.get("/entries/{entry_id}/todos/{todo_id}/plan", response_model=PlanStatusOut)
+def plan_status(entry_id: str, todo_id: str, user=Depends(current_user)):
+    """查询一条手账待办是否已加入计划——供安卓按钮重启后显示「已加入」状态。"""
+    user_id = user["user_id"]
+    plan = store.get_todo_plan(user_id, entry_id, todo_id)
+    if not plan:
+        return {"entry_id": entry_id, "todo_id": todo_id, "joined": False, "task": None}
+    with store.db() as conn:
+        row = conn.execute(
+            "SELECT * FROM tasks WHERE id=? AND user_id=?", (plan["task_id"], user_id)
+        ).fetchone()
+    task = store._task(row) if row else None
+    return {"entry_id": entry_id, "todo_id": todo_id, "joined": bool(task), "task": task}
+
+
 @router.post("/entries/{entry_id}/todos/{todo_id}/plan", response_model=PlanFromTodoOut)
 def plan_from_todo(entry_id: str, todo_id: str, user=Depends(current_user)):
     """把一条已保存手账待办转成短期计划任务。

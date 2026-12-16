@@ -183,6 +183,10 @@ CREATE TABLE IF NOT EXISTS wearable_records (
     source_name TEXT NOT NULL,
     external_id TEXT,
     dedupe_key TEXT NOT NULL,
+    collected_at TEXT,
+    timezone TEXT,
+    authorization_scope TEXT,
+    data_type TEXT,
     created_at TEXT NOT NULL,
     UNIQUE (user_id, dedupe_key)
 );
@@ -196,6 +200,9 @@ CREATE TABLE IF NOT EXISTS topics (
     source_name TEXT NOT NULL,
     url TEXT,
     published_at TEXT,
+    reason TEXT,
+    external_id TEXT,
+    fetched_at TEXT,
     demo INTEGER NOT NULL DEFAULT 0,
     user_id TEXT
 );
@@ -209,6 +216,12 @@ CREATE TABLE IF NOT EXISTS room (
 CREATE TABLE IF NOT EXISTS watch_state (
     user_id TEXT PRIMARY KEY,
     paused INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS topic_settings (
+    user_id TEXT PRIMARY KEY,
+    external_requests_enabled INTEGER NOT NULL DEFAULT 1,
+    reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS report_cache (
@@ -340,7 +353,8 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
     confirmed INTEGER NOT NULL DEFAULT 0,
     confirmed_mode TEXT,
     created_at TEXT NOT NULL,
-    confirmed_at TEXT
+    confirmed_at TEXT,
+    edited_text TEXT
 );
 """
 
@@ -477,6 +491,27 @@ def init_db() -> None:
             conn.execute("ALTER TABLE topics ADD COLUMN topic TEXT")
         if "source_status" not in topic_columns:
             conn.execute("ALTER TABLE topics ADD COLUMN source_status TEXT NOT NULL DEFAULT 'ok'")
+        # 第 08 轮迁移：穿戴记录补齐来源溯源字段；话题补齐推荐理由/外部来源去重字段。
+        wearable_columns = {row["name"] for row in conn.execute("PRAGMA table_info(wearable_records)")}
+        for column, ddl in (
+            ("collected_at", "TEXT"),
+            ("timezone", "TEXT"),
+            ("authorization_scope", "TEXT"),
+            ("data_type", "TEXT"),
+        ):
+            if column not in wearable_columns:
+                conn.execute(f"ALTER TABLE wearable_records ADD COLUMN {column} {ddl}")
+        for column, ddl in (
+            ("reason", "TEXT"),
+            ("external_id", "TEXT"),
+            ("fetched_at", "TEXT"),
+        ):
+            if column not in topic_columns:
+                conn.execute(f"ALTER TABLE topics ADD COLUMN {column} {ddl}")
+        # 第九轮迁移：语音转写草稿保存用户修订稿，确认时只落库一次。
+        voice_columns = {row["name"] for row in conn.execute("PRAGMA table_info(voice_transcripts)")}
+        if "edited_text" not in voice_columns:
+            conn.execute("ALTER TABLE voice_transcripts ADD COLUMN edited_text TEXT")
         for row in DEMO_TOPICS:
             conn.execute(
                 "INSERT OR IGNORE INTO topics "
@@ -1129,13 +1164,17 @@ def import_wearables(user_id: str, records: list[dict[str, Any]]) -> tuple[int, 
                 (user_id, dedupe),
             ).fetchone()
             encoded = json.dumps(rec.get("value"), ensure_ascii=False)
+            provenance = (
+                rec.get("collected_at"), rec.get("timezone"),
+                rec.get("authorization_scope"), rec.get("data_type"),
+            )
             if existing:
                 conn.execute(
-                    "UPDATE wearable_records SET value=?, unit=?, source_name=?, external_id=?, day=?, metric_key=? "
-                    "WHERE id=?",
+                    "UPDATE wearable_records SET value=?, unit=?, source_name=?, external_id=?, day=?, metric_key=?, "
+                    "collected_at=?, timezone=?, authorization_scope=?, data_type=? WHERE id=?",
                     (
                         encoded, rec.get("unit"), rec["source_name"], external,
-                        rec["day"], rec["metric_key"], existing["id"],
+                        rec["day"], rec["metric_key"], *provenance, existing["id"],
                     ),
                 )
                 if existing["value"] != encoded or existing["unit"] != rec.get("unit"):
@@ -1145,11 +1184,13 @@ def import_wearables(user_id: str, records: list[dict[str, Any]]) -> tuple[int, 
             else:
                 conn.execute(
                     "INSERT INTO wearable_records "
-                    "(id,user_id,day,metric_key,value,unit,source,source_name,external_id,dedupe_key,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    "(id,user_id,day,metric_key,value,unit,source,source_name,external_id,dedupe_key,"
+                    "collected_at,timezone,authorization_scope,data_type,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("wr"), user_id, rec["day"], rec["metric_key"], encoded,
-                        rec.get("unit"), rec["source"], rec["source_name"], external, dedupe, now_iso(),
+                        rec.get("unit"), rec["source"], rec["source_name"], external, dedupe,
+                        *provenance, now_iso(),
                     ),
                 )
                 accepted += 1
@@ -1172,11 +1213,55 @@ def list_wearables(user_id: str, start: str, end: str) -> list[dict[str, Any]]:
     return result
 
 
+# 第 08 轮：设备可导出的生理/心理指标清单。心理指标读不到时明确标记「暂无记录」，
+# 不编造数值，也不与示例数据混淆。
+WEARABLE_METRICS: tuple[tuple[str, str, str], ...] = (
+    ("steps", "步数", "physical"),
+    ("sleep", "睡眠", "physical"),
+    ("activity", "运动", "physical"),
+    ("heart_rate", "心率", "physical"),
+    ("blood_oxygen", "血氧", "physical"),
+    ("mood", "情绪", "psychological"),
+    ("stress", "压力", "psychological"),
+    ("vitality", "元气", "psychological"),
+)
+
+
+def wearable_metrics_inventory(user_id: str, start: str, end: str) -> list[dict[str, Any]]:
+    """逐项返回指标可用性；只认真实穿戴记录，心理指标无来源一律「暂无记录」。"""
+    records = list_wearables(user_id, start, end)
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if rec.get("source") != "wearable":
+            continue
+        by_key.setdefault(rec["metric_key"], []).append(rec)
+    result: list[dict[str, Any]] = []
+    for key, label, scope in WEARABLE_METRICS:
+        items = by_key.get(key, [])
+        real = items if items else []
+        latest = max(real, key=lambda r: r.get("collected_at") or r["day"]) if real else None
+        result.append({
+            "metric_key": key,
+            "label": label,
+            "scope": scope,
+            "available": bool(real),
+            "value": latest.get("value") if latest else None,
+            "unit": latest.get("unit") if latest else None,
+            "source_name": latest.get("source_name") if latest else None,
+            "collected_at": latest.get("collected_at") if latest else None,
+            "timezone": latest.get("timezone") if latest else None,
+            "authorization_scope": latest.get("authorization_scope") if latest else None,
+            "data_type": latest.get("data_type") if latest else None,
+            "display": (f"{latest['value']}{latest.get('unit') or ''}" if latest and latest.get("value") is not None else "暂无记录"),
+        })
+    return result
+
+
 # ---------- 话题 / 小家 ----------
 
 def list_topics(user_id: str | None = None) -> list[dict[str, Any]]:
     sql = (
-        "SELECT id,title,summary,source,source_name,url,published_at,demo FROM topics "
+        "SELECT id,title,summary,source,source_name,url,published_at,reason,external_id,fetched_at,demo FROM topics "
     )
     params: list[Any] = []
     if user_id:
@@ -1210,25 +1295,50 @@ def add_topic(
     url: str | None,
     published_at: str | None,
     demo: bool,
+    reason: str | None = None,
+    external_id: str | None = None,
+    fetched_at: str | None = None,
 ) -> dict[str, Any]:
     with db() as conn:
+        # 同一外部来源（external_id）只保留一条，避免重复推送。
+        if external_id:
+            dup = conn.execute(
+                "SELECT id FROM topics WHERE external_id=? AND id<>?", (external_id, topic_id)
+            ).fetchone()
+            if dup:
+                row = conn.execute(
+                    "SELECT * FROM topics WHERE id=?", (dup["id"],)
+                ).fetchone()
+                return _topic_row(row)
         conn.execute(
-            "INSERT INTO topics (id,title,summary,source,source_name,url,published_at,demo,user_id) "
-            "VALUES (?,?,?,?,?,?,?,?,NULL) "
+            "INSERT INTO topics (id,title,summary,source,source_name,url,published_at,reason,external_id,fetched_at,demo,user_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL) "
             "ON CONFLICT(id) DO UPDATE SET title=excluded.title, summary=excluded.summary, "
             "source=excluded.source, source_name=excluded.source_name, url=excluded.url, "
-            "published_at=excluded.published_at, demo=excluded.demo",
-            (topic_id, title, summary, source, source_name, url, published_at, int(demo)),
+            "published_at=excluded.published_at, reason=excluded.reason, external_id=excluded.external_id, "
+            "fetched_at=excluded.fetched_at, demo=excluded.demo",
+            (topic_id, title, summary, source, source_name, url, published_at,
+             reason, external_id, fetched_at, int(demo)),
         )
-    if source == "github" and url and url.startswith("https://github.com/") and not demo:
+        row = conn.execute("SELECT * FROM topics WHERE id=?", (topic_id,)).fetchone()
+    return _topic_row(row)
+
+
+def _topic_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    demo = bool(data["demo"])
+    source, url = data["source"], data.get("url") or ""
+    if source == "github" and url.startswith("https://github.com/") and not demo:
         source_kind = "real_github"
     elif source == "news" or demo:
         source_kind = "example"
     else:
         source_kind = "real"
     return {
-        "id": topic_id, "title": title, "summary": summary, "source": source,
-        "source_name": source_name, "url": url, "published_at": published_at,
+        "id": data["id"], "title": data["title"], "summary": data["summary"],
+        "source": source, "source_name": data["source_name"], "url": data.get("url"),
+        "published_at": data.get("published_at"), "reason": data.get("reason"),
+        "external_id": data.get("external_id"), "fetched_at": data.get("fetched_at"),
         "demo": demo, "source_kind": source_kind,
     }
 
@@ -1955,14 +2065,23 @@ def get_voice_transcript(user_id: str, transcript_id: str) -> dict[str, Any] | N
     return d
 
 
-def mark_transcript_confirmed(user_id: str, transcript_id: str, mode: str) -> dict[str, Any] | None:
+def mark_transcript_confirmed(
+    user_id: str, transcript_id: str, mode: str, edited_text: str | None = None
+) -> dict[str, Any] | None:
+    """确认转写草稿。仅在 confirmed=0 时写入，保证并发下只确认一次；同时保存用户修订稿。"""
     with db() as conn:
         conn.execute(
-            "UPDATE voice_transcripts SET confirmed=1, confirmed_mode=?, confirmed_at=? "
+            "UPDATE voice_transcripts SET confirmed=1, confirmed_mode=?, confirmed_at=?, edited_text=? "
             "WHERE id=? AND user_id=? AND confirmed=0",
-            (mode, now_iso(), transcript_id, user_id),
+            (mode, now_iso(), edited_text, transcript_id, user_id),
         )
     return get_voice_transcript(user_id, transcript_id)
+
+
+def confirmed_edited_text(transcript: dict[str, Any]) -> str:
+    """确认后的最终文本：用户修订稿优先，未编辑时用原始转写。"""
+    edited = transcript.get("edited_text")
+    return (edited if isinstance(edited, str) and edited.strip() else str(transcript.get("text") or "")).strip()
 
 
 # ---------- 第六轮：话题主题与来源故障 ----------
@@ -2025,18 +2144,50 @@ def add_topic_enriched(
     demo: bool,
     topic: str | None = None,
     source_status: str = "ok",
+    reason: str | None = None,
+    external_id: str | None = None,
+    fetched_at: str | None = None,
 ) -> dict[str, Any]:
+    added = add_topic(
+        topic_id, title, summary, source, source_name, url, published_at, demo,
+        reason=reason, external_id=external_id, fetched_at=fetched_at,
+    )
     with db() as conn:
         conn.execute(
             "UPDATE topics SET topic=?, source_status=? WHERE id=?",
-            (topic, source_status, topic_id),
+            (topic, source_status, added["id"]),
         )
     return {
-        **add_topic(topic_id, title, summary, source, source_name, url, published_at, demo),
+        **added,
         "topic": topic,
         "source_status": source_status,
-        "freshness": "expired" if topic_expired(published_at) else "fresh",
+        "freshness": "expired" if published_at and topic_expired(published_at) else "fresh",
     }
+
+
+def get_topic_settings(user_id: str) -> dict[str, Any]:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT external_requests_enabled, reason FROM topic_settings WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
+    if not row:
+        return {"external_requests_enabled": True, "reason": None}
+    return {
+        "external_requests_enabled": bool(row["external_requests_enabled"]),
+        "reason": row["reason"],
+    }
+
+
+def set_topic_settings(user_id: str, enabled: bool, reason: str | None = None) -> dict[str, Any]:
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO topic_settings (user_id,external_requests_enabled,reason) VALUES (?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET external_requests_enabled=excluded.external_requests_enabled, "
+            "reason=excluded.reason",
+            (user_id, int(enabled), reason),
+        )
+    return {"external_requests_enabled": enabled, "reason": reason}
 
 
 def toggle_topic_interest(user_id: str, topic_id: str) -> bool:

@@ -30,6 +30,9 @@ internal class DemoJournal(private val store: DemoPersistence?) {
 
     fun month(month: String) = JournalMonth(entries.values.filter { it.day.startsWith(month) }, categories.values.toList())
 
+    /** 已保存的全部手账条目，供「待办加入计划」按 id 取标题与归属。 */
+    fun entries(): List<JournalEntry> = entries.values.toList()
+
     fun generate(role: String, anchorId: String, messages: List<Message>): ServiceResult<JournalEntry> {
         val anchorIndex = messages.indexOfFirst { it.id == anchorId && it.speaker == "user" && isDiaryFarewell(it.text) }
         if (anchorIndex < 0 || role !in listOf("physical", "psychological")) return error("找不到这次聊天")

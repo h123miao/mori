@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "MORI business API",
-    "version": "1.4.0"
+    "version": "1.5.0"
   },
   "paths": {
     "/v1/journal/calendar/{month}": {
@@ -318,6 +318,72 @@
       }
     },
     "/v1/journal/entries/{entry_id}/todos/{todo_id}/plan": {
+      "get": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Plan Status",
+        "description": "查询一条手账待办是否已加入计划——供安卓按钮重启后显示「已加入」状态。",
+        "operationId": "plan_status_v1_journal_entries__entry_id__todos__todo_id__plan_get",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "todo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Todo Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanStatusOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "journal"
@@ -2022,6 +2088,106 @@
         }
       }
     },
+    "/v1/topics/settings": {
+      "get": {
+        "summary": "Get Topic Settings",
+        "operationId": "get_topic_settings_v1_topics_settings_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopicSettingsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Set Topic Settings",
+        "operationId": "set_topic_settings_v1_topics_settings_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TopicSettingsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopicSettingsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/room": {
       "get": {
         "summary": "Get Room",
@@ -3673,6 +3839,63 @@
         }
       }
     },
+    "/v1/meals/analyze": {
+      "post": {
+        "summary": "Analyze Meal",
+        "description": "第九轮 R9-04：餐照先给食材候选与可解释依据，份量由用户补充后再给估算范围。\n\n只返回分析元信息，不落库、不进入聊天；真实照片仅在模型侧处理。\nmock/示例结果显式标记 example，区分模拟、真实识别与用户填写。",
+        "operationId": "analyze_meal_v1_meals_analyze_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MealAnalyzeIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MealAnalyzeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/voice/synthesize": {
       "post": {
         "summary": "Synthesize Voice",
@@ -4263,7 +4486,7 @@
           "max_age": {
             "type": "integer",
             "maximum": 80.0,
-            "minimum": 18.0,
+            "minimum": 1.0,
             "title": "Max Age"
           },
           "target_chars": {
@@ -5261,6 +5484,105 @@
         ],
         "title": "JournalGenerate"
       },
+      "MealAnalyzeIn": {
+        "properties": {
+          "image_base64": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Image Base64"
+          },
+          "image_mime": {
+            "type": "string",
+            "title": "Image Mime",
+            "default": "image/jpeg"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role",
+            "default": "physical"
+          }
+        },
+        "type": "object",
+        "required": [
+          "image_base64"
+        ],
+        "title": "MealAnalyzeIn",
+        "description": "第九轮 R9-04：餐照分析。图片必填，用户补充的份量/食材走 text。"
+      },
+      "MealAnalyzeOut": {
+        "properties": {
+          "ingredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ingredients"
+          },
+          "portion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portion"
+          },
+          "portion_known": {
+            "type": "boolean",
+            "title": "Portion Known",
+            "default": false
+          },
+          "estimate_range_kcal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Range Kcal"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "mode_used": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "title": "Mode Used",
+            "default": "mock"
+          },
+          "example": {
+            "type": "boolean",
+            "title": "Example",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "MealAnalyzeOut"
+      },
       "MemoryCreateIn": {
         "properties": {
           "text": {
@@ -5687,6 +6009,39 @@
           "created"
         ],
         "title": "PlanFromTodoOut"
+      },
+      "PlanStatusOut": {
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "title": "Entry Id"
+          },
+          "todo_id": {
+            "type": "string",
+            "title": "Todo Id"
+          },
+          "joined": {
+            "type": "boolean",
+            "title": "Joined"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Task"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "todo_id",
+          "joined"
+        ],
+        "title": "PlanStatusOut"
       },
       "PurgeOut": {
         "properties": {
@@ -6788,10 +7143,45 @@
             "type": "string",
             "enum": [
               "ok",
-              "unavailable"
+              "unavailable",
+              "rate_limited",
+              "network_error"
             ],
             "title": "Source Status",
             "default": "ok"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
           }
         },
         "type": "object",
@@ -6895,6 +7285,39 @@
             "type": "string",
             "title": "Source Status",
             "default": "ok"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
           }
         },
         "type": "object",
@@ -6907,6 +7330,42 @@
           "demo"
         ],
         "title": "TopicItem"
+      },
+      "TopicSettingsIn": {
+        "properties": {
+          "external_requests_enabled": {
+            "type": "boolean",
+            "title": "External Requests Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "external_requests_enabled"
+        ],
+        "title": "TopicSettingsIn"
+      },
+      "TopicSettingsOut": {
+        "properties": {
+          "external_requests_enabled": {
+            "type": "boolean",
+            "title": "External Requests Enabled",
+            "default": true
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "TopicSettingsOut",
+        "description": "外部兴趣请求开关：关闭后只展示已缓存/示例来源，不发起新请求。"
       },
       "TranscriptConfirmIn": {
         "properties": {
@@ -6925,6 +7384,17 @@
               "psychological"
             ],
             "title": "Mode"
+          },
+          "edited_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited Text"
           }
         },
         "type": "object",
@@ -6939,6 +7409,33 @@
         "properties": {
           "message": {
             "$ref": "#/components/schemas/Message"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "type": "array",
+            "title": "Messages"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          },
+          "mode_used": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "live"
+            ],
+            "title": "Mode Used",
+            "default": "mock"
           },
           "state": {
             "type": "string",
@@ -7163,6 +7660,122 @@
         ],
         "title": "WearableImportOut"
       },
+      "WearableMetricStatus": {
+        "properties": {
+          "metric_key": {
+            "type": "string",
+            "title": "Metric Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "source_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Name"
+          },
+          "collected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "authorization_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authorization Scope"
+          },
+          "data_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Type"
+          },
+          "display": {
+            "type": "string",
+            "title": "Display"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric_key",
+          "label",
+          "scope",
+          "available",
+          "display"
+        ],
+        "title": "WearableMetricStatus"
+      },
       "WearableRecordIn": {
         "properties": {
           "day": {
@@ -7223,6 +7836,50 @@
               }
             ],
             "title": "External Id"
+          },
+          "collected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "authorization_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authorization Scope"
+          },
+          "data_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Type"
           }
         },
         "type": "object",
@@ -7291,6 +7948,13 @@
           "window_end": {
             "type": "string",
             "title": "Window End"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/WearableMetricStatus"
+            },
+            "type": "array",
+            "title": "Metrics"
           }
         },
         "type": "object",

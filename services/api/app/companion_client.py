@@ -111,13 +111,24 @@ def mock_turn(payload: dict[str, Any]) -> dict[str, Any]:
             "body": (text or "本轮未写正文，情绪变化待补充。")[:300],
         })
     if mode in ("group", "watch"):
-        # 角色自己的 AI 日记：只读，永不进入任何模型上下文。
-        diary_suggestions.append({
-            "kind": "ai",
-            "role": None,
-            "title": "角色 AI 日记（只读）",
-            "body": "两位搭子对本轮对话的角色侧记录，仅供展示，不参与统计或共享。",
-        })
+        # 第 08 轮 / R9-09：一轮互动为两位搭子各形成一条独立的 AI 虚构日记。
+        # 每条角色归属明确、只读，永不进入任何模型上下文；只描述角色侧参与，
+        # 不复制用户原文或授权健康事实（与模型端 _build_watch_payload 对齐）。
+        for role, display in (("physical", names.get("physical", "阿衡")),
+                              ("psychological", names.get("psychological", "小栖"))):
+            own = next((m for m in messages if m.get("speaker") == role), None)
+            own_line = (own or {}).get("text", "")
+            # 只保留角色自己那句话的虚构侧写，不引入对方或用户正文。
+            diary_suggestions.append({
+                "kind": "ai",
+                "role": role,
+                "title": f"{display}的旁观日记（AI 虚构·只读）",
+                "body": (
+                    f"角色：{display}（虚构）。话题：{topic or '今天的身心近况'}。\n"
+                    f"本轮角色侧记：{own_line[:120]}\n"
+                    "仅供展示，不参与统计或共享，不含你的私聊原文或健康记录。"
+                ),
+            })
 
     goal_suggestions: list[dict[str, Any]] = []
     if mode in ("physical", "group"):
@@ -352,6 +363,39 @@ def book_continue(payload: dict[str, Any]) -> dict[str, Any]:
         result["mode_used"] = "mock"
         result["notice"] = f"上游模型服务不可用，续写本地 mock（{type(exc).__name__}）。"
         return result
+
+
+def vision(payload: dict[str, Any]) -> dict[str, Any]:
+    """第九轮 R9-04：餐照食材候选分析桥接。
+
+    无 8001 时用确定性示例替身：给出标注为示例的食材候选，份量未知、不臆测热量，
+    由用户补充份量后再次调用得到可解释范围。上游不可用如实降级并给出说明。
+    """
+    text = (payload.get("text") or "").strip()
+    if not _url():
+        return {
+            "ingredients": ["米饭（示例候选）", "青菜（示例候选）"],
+            "portion": None,
+            "portion_known": False,
+            "estimate_range_kcal": None,
+            "note": "本地 mock：食材候选为示例，不识别真实照片、不臆测份量与热量；请补充份量后重新分析。",
+            "mode_used": "mock",
+        }
+    try:
+        response = _post("/internal/v1/vision/analyze", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        return {
+            "ingredients": [],
+            "portion": None,
+            "portion_known": False,
+            "estimate_range_kcal": None,
+            "note": f"图像识别服务不可用，已降级（{type(exc).__name__}）：未识别任何食材，可手动填写后重试。",
+            "mode_used": "mock",
+        }
 
 
 def synthesize(payload: dict[str, Any]) -> dict[str, Any]:

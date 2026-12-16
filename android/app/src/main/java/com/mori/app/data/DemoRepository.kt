@@ -41,6 +41,8 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
     }
     private val watchPaused = ConcurrentHashMap<String, Boolean>()
     private val watchTopic = ConcurrentHashMap<String, String>()
+    // 手账待办加入计划的本地演示映射：key = entryId|todoId；同一待办只创建一次。
+    private val todoPlans = ConcurrentHashMap<String, TodoPlan>()
 
     private val _diaries = mutableStateListOf(
         DiaryEntry("d-ai-1", "psychological", "ai", null, "第一章 · 认识自己",
@@ -416,6 +418,18 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
 
     override suspend fun getCompanions(): ServiceResult.Ok<List<Companion>> = ServiceResult.Ok(_companions.toList())
 
+    /** 第 08 轮：保存角色卡（离线替身），年龄用于人生书生成。 */
+    override suspend fun updateCompanion(role: String, name: String, age: Int, keywords: List<String>): ServiceResult.Ok<Companion> {
+        val i = _companions.indexOfFirst { it.role == role }
+        if (i >= 0) _companions[i] = _companions[i].copy(name = name, age = age, keywords = keywords)
+        return ServiceResult.Ok(_companions.first { it.role == role })
+    }
+
+    /** 第 08 轮：小家旁观状态（离线替身），从本轮公开发言气泡取两条 + 情绪标签。 */
+    private var demoWatchRoom = WatchRoom()
+    override suspend fun watchRoom(): ServiceResult.Ok<WatchRoom> = ServiceResult.Ok(demoWatchRoom)
+    fun seedWatchRoomForTest(room: WatchRoom) { demoWatchRoom = room }
+
     override suspend fun generateBook(role: String, maxAge: Int): ServiceResult.Ok<Companion> {
         val i = _companions.indexOfFirst { it.role == role }
         if (i >= 0) {
@@ -449,6 +463,27 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
     }
 
     override suspend fun editJournal(entry: JournalEntry) = demoJournal.edit(entry)
+
+    override suspend fun planFromTodo(entryId: String, todoId: String): ServiceResult.Ok<TodoPlan> {
+        val key = "$entryId|$todoId"
+        val existing = todoPlans[key]
+        if (existing != null) return ServiceResult.Ok(existing.copy(created = false))
+        val todoTitle = demoJournal.entries().flatMap { it.todos }.firstOrNull { it.id == todoId }?.title ?: "计划任务"
+        val entry = demoJournal.entries().firstOrNull { it.id == entryId }
+        val task = Task(
+            id = "demo-plan-$todoId", scope = entry?.role ?: "psychological", horizon = "short",
+            title = todoTitle, dueDate = entry?.day ?: Clock.today(), source = "demo"
+        )
+        val plan = TodoPlan(task, true)
+        todoPlans[key] = plan
+        _tasks.add(task)
+        return ServiceResult.Ok(plan)
+    }
+
+    override suspend fun getTodoPlanStatus(entryId: String, todoId: String): ServiceResult.Ok<TodoPlanStatus> {
+        val plan = todoPlans["$entryId|$todoId"]
+        return ServiceResult.Ok(TodoPlanStatus(entryId, todoId, plan != null, plan?.task))
+    }
 
     override suspend fun saveJournalCategory(id: String?, name: String, color: String) =
         demoJournal.category(id, name, color)
@@ -504,8 +539,11 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
 
     // ---------------- 语音 / 探针 ----------------
 
-    override suspend fun transcribeVoice(audioPath: String): ServiceResult<String> =
-        ServiceResult.Ok("我想聊聊今天的事（演示转写，未接识别服务）")
+    override suspend fun transcribeVoice(audioPath: String): ServiceResult<VoiceTranscript> =
+        ServiceResult.Ok(VoiceTranscript(
+            text = "我想聊聊今天的事（演示转写，未接识别服务）",
+            id = "demo-transcript", modeUsed = "mock", note = "演示草稿，可编辑"
+        ))
 
     override suspend fun ping(): ServiceResult<String> = ServiceResult.Ok("demo")
 
@@ -602,7 +640,9 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
             ?: ServiceResult.Ok(BookJob(role = role, status = "empty"))
 
     override suspend fun bookContinue(role: String, maxChapters: Int): ServiceResult<BookJob> {
-        val current = demoBookJobs[role] ?: return bookStart(role, 30, 60000)
+        // 第 08 轮：兜底年龄取角色卡设定值，不再固定 30 岁。
+        val fallbackAge = _companions.firstOrNull { it.role == role }?.age?.coerceIn(1, 120) ?: 18
+        val current = demoBookJobs[role] ?: return bookStart(role, fallbackAge, 60000)
         val perAge = if (current.maxAge > 0) current.targetChars / current.maxAge else 0
         val start = current.nextAge - 1
         val built = current.chapters.toMutableList()

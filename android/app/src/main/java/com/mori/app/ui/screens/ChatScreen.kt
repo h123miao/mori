@@ -221,12 +221,50 @@ fun ChatScreen(
     val pickPhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) photo = photo.copy(uri = uri.toString(), ready = false)
+        if (uri != null) photo = photo.copy(uri = uri.toString(), ready = false, analysis = null, error = null)
     }
 
     LaunchedEffect(photo.uri) {
         photoBitmap = if (photo.uri.isBlank()) null else withContext(Dispatchers.IO) {
             loadScaledBitmap(context, Uri.parse(photo.uri))
+        }
+    }
+
+    /** R9-04：选图后先分析食材候选，份量留给用户补充；text 传入已补的份量/食材。 */
+    fun analyzePhoto(extraText: String? = null) {
+        val bitmap = photoBitmap ?: run {
+            photo = photo.copy(error = "无法读取照片，请重新选择")
+            return
+        }
+        scope.launch {
+            photo = photo.copy(analyzing = true, error = null)
+            val image = withContext(Dispatchers.IO) {
+                val bytes = java.io.ByteArrayOutputStream().use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                    stream.toByteArray()
+                }
+                bytes.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 }?.let {
+                    ChatImage(android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP), "image/jpeg")
+                }
+            }
+            if (image == null) {
+                photo = photo.copy(analyzing = false, error = "照片无法压缩，请重新选择")
+                return@launch
+            }
+            when (val r = repo.analyzeMeal(image, extraText, "physical")) {
+                is ServiceResult.Ok -> photo = photo.copy(analyzing = false, analysis = r.data, error = null)
+                is ServiceResult.Err -> photo = photo.copy(
+                    analyzing = false, analysis = null,
+                    error = "食材分析失败：${r.message}（可手动填写份量后重试）"
+                )
+            }
+        }
+    }
+
+    // 选图并解码后自动请求食材候选（R9-04：先候选、后份量）
+    LaunchedEffect(photoBitmap, photo.uri) {
+        if (photo.uri.isNotBlank() && photoBitmap != null && photo.analysis == null && !photo.analyzing) {
+            analyzePhoto(null)
         }
     }
 
@@ -260,11 +298,14 @@ fun ChatScreen(
         scope.launch {
             when (val r = repo.transcribeVoice(file.absolutePath)) {
                 is ServiceResult.Ok -> {
-                    voice = voice.copy(transcribing = false, transcript = r.data, error = null)
-                    onStatus("转写完成，请确认后发送")
+                    voice = voice.copy(
+                        transcribing = false, transcript = r.data.text,
+                        transcriptId = r.data.id, error = null
+                    )
+                    onStatus("转写完成，请编辑确认后发送")
                 }
                 is ServiceResult.Err -> voice = voice.copy(
-                    transcribing = false, transcript = "",
+                    transcribing = false, transcript = "", transcriptId = null,
                     error = "转写失败：${r.message}（录音已保留，可重试）"
                 )
             }
@@ -276,7 +317,10 @@ fun ChatScreen(
         voice = voice.copy(transcribing = true, error = null)
         scope.launch {
             when (val r = repo.transcribeVoice(path)) {
-                is ServiceResult.Ok -> voice = voice.copy(transcribing = false, transcript = r.data, error = null)
+                is ServiceResult.Ok -> voice = voice.copy(
+                    transcribing = false, transcript = r.data.text,
+                    transcriptId = r.data.id, error = null
+                )
                 is ServiceResult.Err -> voice = voice.copy(transcribing = false, error = "转写失败：${r.message}")
             }
         }
@@ -412,10 +456,18 @@ fun ChatScreen(
                             pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         onPortionChange = { photo = photo.copy(portion = it, ready = it.isNotBlank()) },
+                        onConfirmPortion = { analyzePhoto("份量：${photo.portion.trim()}") },
+                        onDelete = {
+                            photo = PhotoDraft()
+                            photoBitmap = null
+                            onStatus("已删除餐照草稿")
+                        },
                         onSend = {
                             val bitmap = photoBitmap
-                            val portion = photo.portion
-                            if (bitmap == null) error = "无法读取照片，请重新选择"
+                            val portion = photo.portion.trim()
+                            if (portion.isEmpty()) {
+                                photo = photo.copy(error = "请先补充份量再发送")
+                            } else if (bitmap == null) error = "无法读取照片，请重新选择"
                             else scope.launch {
                                 val image = withContext(Dispatchers.IO) {
                                     val bytes = java.io.ByteArrayOutputStream().use { stream ->
@@ -477,16 +529,40 @@ fun ChatScreen(
                     },
                     onTranscriptConfirm = { text ->
                         scope.launch {
-                            if (dispatch(text.trim())) {
-                                voice.lastAudioPath?.let { File(it).delete() }
-                                voice = voice.copy(transcript = "", lastAudioPath = null, error = null)
+                            // R9-04：提交修订稿到确认接口（幂等 request_id），服务端只落库一次并生成搭子回复。
+                            val edited = text.trim()
+                            if (edited.isEmpty()) {
+                                voice = voice.copy(error = "修订稿为空，请重新输入或取消")
+                                return@launch
                             }
+                            sending = true
+                            val before = messages
+                            val result = repo.confirmVoiceTranscript(
+                                accountId, mode, voice.transcriptId,
+                                java.util.UUID.randomUUID().toString(), edited
+                            )
+                            when (val r = result) {
+                                is ServiceResult.Ok -> {
+                                    messages = r.data
+                                    error = null
+                                    r.notice?.let(onStatus)
+                                    voice.lastAudioPath?.let { File(it).delete() }
+                                    voice = voice.copy(transcript = "", transcriptId = null, lastAudioPath = null, error = null)
+                                }
+                                is ServiceResult.Err -> {
+                                    // 失败保留原文与录音，可重试；不回滚用户已输入的修订稿
+                                    messages = before
+                                    error = "确认失败：${r.message}（修订稿已保留，可重试）"
+                                    onStatus(error!!)
+                                }
+                            }
+                            sending = false
                         }
                     },
                     onTranscriptChange = { voice = voice.copy(transcript = it) },
                     onDiscardTranscript = {
                         voice.lastAudioPath?.let { File(it).delete() }
-                        voice = voice.copy(transcript = "", lastAudioPath = null, error = null)
+                        voice = voice.copy(transcript = "", transcriptId = null, lastAudioPath = null, error = null)
                         startRecording()
                     },
                     onSpeakReply = { speakReply() },
@@ -623,14 +699,21 @@ private fun PhotoComposer(
     bitmap: Bitmap?,
     onPick: () -> Unit,
     onPortionChange: (String) -> Unit,
+    onConfirmPortion: () -> Unit,
+    onDelete: () -> Unit,
     onSend: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
         .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
         Text("饮食照片", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         Spacer(Modifier.height(8.dp))
-        Text(if (photo.uri.isBlank()) "📷 从相册选择照片" else "重新选择照片", fontSize = 12.sp, color = DeepGreen,
-            modifier = Modifier.clickable { onPick() })
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (photo.uri.isBlank()) "📷 从相册选择照片" else "重新选择照片", fontSize = 12.sp, color = DeepGreen,
+                modifier = Modifier.clickable { onPick() })
+            if (photo.uri.isNotBlank()) {
+                Text("删图", fontSize = 12.sp, color = WarmOrange, modifier = Modifier.clickable { onDelete() })
+            }
+        }
         if (photo.uri.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             if (bitmap != null) {
@@ -642,14 +725,45 @@ private fun PhotoComposer(
                     contentAlignment = Alignment.Center) { Text("正在读取照片…", fontSize = 12.sp, color = DeepGreen) }
             }
             Spacer(Modifier.height(8.dp))
+            // R9-04：先显示食材候选（标注来源/示例）
+            val a = photo.analysis
+            if (photo.analyzing) {
+                Text("正在识别食材候选…", fontSize = 11.sp, color = MutedInk)
+            } else if (a != null) {
+                Text("食材候选${if (a.example) "（示例）" else "（${a.modeUsed} 识别）"}：",
+                    fontSize = 12.sp, fontWeight = FontWeight.Medium, color = DeepGreen)
+                Spacer(Modifier.height(4.dp))
+                Text(if (a.ingredients.isEmpty()) "未识别到食材，请手动填写" else a.ingredients.joinToString("、"),
+                    fontSize = 11.sp, color = Ink)
+                Spacer(Modifier.height(4.dp))
+                Text(a.note, fontSize = 10.sp, color = MutedInk)
+                // 补份量后才给可解释范围
+                if (a.portionKnown && !a.estimateRangeKcal.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("估算范围：${a.estimateRangeKcal} · 依据：${a.note}", fontSize = 11.sp, color = DeepGreen)
+                }
+            }
+            photo.error?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, fontSize = 11.sp, color = WarmOrange)
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = photo.portion, onValueChange = onPortionChange,
                 label = { Text("补份量（如：一碗米饭 / 200g）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(8.dp))
-            Box(Modifier.clip(RoundedCornerShape(10.dp))
-                .background(if (photo.ready) DeepGreen else LineColor)
-                .clickable(enabled = photo.ready) { onSend() }
-                .padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("确认份量后发送", fontSize = 12.sp, color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(PaleGreen)
+                    .border(1.dp, LineColor, RoundedCornerShape(10.dp))
+                    .clickable(enabled = photo.portion.isNotBlank()) { onConfirmPortion() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("确认份量看范围", fontSize = 11.sp, color = DeepGreen)
+                }
+                Box(Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(if (photo.ready) DeepGreen else LineColor)
+                    .clickable(enabled = photo.ready) { onSend() }
+                    .padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("确认份量后发送", fontSize = 11.sp, color = Color.White)
+                }
             }
         }
     }

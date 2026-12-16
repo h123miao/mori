@@ -68,6 +68,11 @@ def _profile_facts(user_id: str, today: str, *, allow_raw: bool) -> list[dict[st
     return facts
 
 
+def can_reference_wearable(record: dict[str, Any]) -> bool:
+    scope = (record.get("authorization_scope") or "").strip().lower()
+    return record.get("source") == "wearable" and scope not in {"private", "self_only", "self-only", "none"}
+
+
 def assemble(
     user: dict[str, Any],
     mode: str,
@@ -124,12 +129,16 @@ def assemble(
     background: list[dict[str, Any]] = []
     if share_summary and mode in ("physical", "psychological"):
         for rec in store.list_wearables(user_id, today, today):
-            if rec.get("source") != "wearable":
+            if not can_reference_wearable(rec):
                 continue
             background.append({
                 "metric_key": rec["metric_key"], "value": rec.get("value"),
                 "unit": rec.get("unit"), "day": rec["day"],
                 "source": "wearable_background", "source_name": rec.get("source_name"),
+                "authorization_scope": rec.get("authorization_scope"),
+                "data_type": rec.get("data_type"),
+                "collected_at": rec.get("collected_at"),
+                "timezone": rec.get("timezone"),
             })
 
     only_target = [p for p in personas if p["role"] == mode] if mode in ("physical", "psychological") else personas

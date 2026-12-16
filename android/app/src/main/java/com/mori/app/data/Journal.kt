@@ -20,6 +20,12 @@ data class JournalEntry(
 
 data class JournalMonth(val entries: List<JournalEntry>, val categories: List<JournalCategory>)
 
+/** 手账待办转计划的返回结果：task 为生成的短期任务，created 标识是否为本次新建。 */
+data class TodoPlan(val task: Task, val created: Boolean)
+
+/** 待办加入计划的状态查询：joined=true 时按钮显示「已加入」。 */
+data class TodoPlanStatus(val entryId: String, val todoId: String, val joined: Boolean, val task: Task? = null)
+
 internal fun JSONObject.toJournalCategory() = JournalCategory(
     getString("id"), getString("name"), getString("color")
 )

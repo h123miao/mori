@@ -133,7 +133,16 @@ fun HomeScreen(
                 Text(topic.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                 Spacer(Modifier.height(4.dp))
                 Text(topic.summary, fontSize = 13.sp, color = MutedInk)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(4.dp))
+                // 第 08 轮：展示推荐理由，来源故障/限流用明确提示，不静默伪装成正常来源。
+                if (!topic.reason.isNullOrBlank()) {
+                    Text("推荐理由：${topic.reason}", fontSize = 11.sp, color = MintText)
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (topic.sourceStatus != "ok") {
+                    Text("来源状态：${topic.sourceStatus}（暂不可用 / 限流，稍后重试）", fontSize = 11.sp, color = WarmOrange)
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text("来源：${topic.sourceName} · 发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开"}",
                     fontSize = 11.sp, color = MintText)
                 Spacer(Modifier.height(4.dp))

@@ -93,7 +93,10 @@ data class Topic(
     val url: String?,
     val publishedAt: String = "2026-12-10",
     val demo: Boolean = true,
-    val interested: Boolean = false
+    val interested: Boolean = false,
+    val reason: String? = null,
+    val sourceStatus: String = "ok",
+    val sourceKind: String = "example"
 )
 
 data class Companion(
@@ -170,21 +173,44 @@ data class WearableState(
     val statusReason: String? = null
 )
 
+/** 转写草稿：R9-04 需要 transcript_id 走确认接口提交修订稿 */
+data class VoiceTranscript(
+    val text: String,
+    val id: String? = null,
+    val modeUsed: String = "mock",
+    val note: String = ""
+)
+
 /** 语音/照片/热点等界面状态，带真实错误 */
 data class VoiceState(
     val recording: Boolean = false,
     val transcribing: Boolean = false,
     val transcript: String = "",
+    val transcriptId: String? = null,   // R9-04：确认接口需要
     val permissionState: String = "not_requested", // not_requested | granted | denied
     val error: String? = null,
     val replyPlaying: Boolean = false,
     val lastAudioPath: String? = null
 )
 
+/** R9-04：餐照分析结果，带示例/来源标记与可解释依据 */
+data class MealAnalysis(
+    val ingredients: List<String> = emptyList(),
+    val portion: String? = null,
+    val portionKnown: Boolean = false,
+    val estimateRangeKcal: String? = null,
+    val note: String = "",
+    val modeUsed: String = "mock",
+    val example: Boolean = true
+)
+
 data class PhotoDraft(
     val uri: String = "",
     val portion: String = "",
-    val ready: Boolean = false
+    val ready: Boolean = false,
+    val analyzing: Boolean = false,
+    val analysis: MealAnalysis? = null,
+    val error: String? = null
 )
 
 data class ChatImage(val base64: String, val mimeType: String)
@@ -260,6 +286,19 @@ data class BookState(
     val maxAge: Int = 0,
     val verifiedDate: String? = null,
     val errorMessage: String? = null
+)
+
+/**
+ * 第 08 轮：小家旁观状态（对齐 GET /v1/room/watch 的 WatchRoomOut）。
+ * bubbles 只含两位搭子本轮公开发言；moodTags 的 basis=fictional，不混入私聊原文。
+ */
+data class WatchBubble(val role: String, val text: String, val mood: String = "neutral")
+data class MoodTag(val role: String, val mood: String, val basis: String = "fictional", val source: String = "")
+data class WatchRoom(
+    val bubbles: List<WatchBubble> = emptyList(),
+    val moodTags: List<MoodTag> = emptyList(),
+    val physicalOutfit: String = "",
+    val psychologicalOutfit: String = ""
 )
 
 /** 数据源切换状态 */

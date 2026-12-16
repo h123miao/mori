@@ -705,17 +705,32 @@ def _build_watch_payload(
             msg["topic_id"] = candidate.id
         messages.append(msg)
 
-    suggestion = DiarySuggestion(
-        kind=DiaryKind.ai,
-        role=None,
-        title=f"旁观对谈小结 · {topic}（AI 草稿）",
-        body=(
-            f"话题：{topic}。\n"
-            f"本次授权摘要：{summary[:300] if summary else '无（通用讨论）'}。\n"
-            "内容为两位虚构角色的对谈整理，不含用户私聊原文，需用户确认后才可保存。"
-        ),
-    )
-    return {"messages": messages, "diary_suggestions": [suggestion.model_dump()], "goal_suggestions": []}
+    # Round 8 / R9-09: one watch interaction forms one AI diary PER companion.
+    # The two diaries are role-attributed and independent so the room can be
+    # replayed and inspected per role. Privacy boundary is strict: the body uses
+    # the role's pure fictional-world diary seed plus a participation note —
+    # NEVER the shared dialogue lines, because the opening line may carry an
+    # authorized health summary and the raw lines may echo user-authored text.
+    suggestions: list[DiarySuggestion] = []
+    for role, persona in ((Role.physical, physical_persona), (Role.psychological, psych_persona)):
+        if persona is None:
+            continue
+        name = persona.name
+        body = fictional_diary(role, name, persona.age, persona.keywords)
+        body += f"\n本轮参与：以虚构角色身份旁观了一次「{topic}」对谈，只谈可核实范围与角色世界观。"
+        suggestions.append(
+            DiarySuggestion(
+                kind=DiaryKind.ai,
+                role=role,
+                title=f"{name}的旁观日记 · {topic}（AI 虚构）",
+                body=body,
+            )
+        )
+    return {
+        "messages": messages,
+        "diary_suggestions": [s.model_dump() for s in suggestions],
+        "goal_suggestions": [],
+    }
 
 
 # ---------------------------------------------------------------------------

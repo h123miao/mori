@@ -510,7 +510,7 @@ def chat_turn(
             {"id": f"wearable_steps_{index}", "label": f"步数（{record['source_name']}）"[:80],
              "value": f"{record['value']} 步", "source": "wearable", "day": today}
             for index, record in enumerate(store.list_wearables(user_id, today, today))
-            if record["source"] == "wearable" and record["metric_key"] == "steps" and record["value"] is not None
+            if ctx.can_reference_wearable(record) and record["metric_key"] == "steps" and record["value"] is not None
         ]
         context_payload = {**context_payload, "facts": [*context_payload["facts"], *step_facts[:20]]}
     configs = store.provider_configs(user_id)
@@ -750,14 +750,18 @@ def wearable_status(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
     records = store.list_wearables(user["user_id"], today, today)
     real = [r for r in records if r["source"] == "wearable"]
     unavailable = os.getenv("MORI_WEARABLE_UNAVAILABLE", "") in ("1", "true", "True")
+    # 第 08 轮：逐项列出设备可导出的生理/心理指标；读不到的心理指标明确「暂无记录」，
+    # 只用真实穿戴记录（demo 不混入），来源/采集时间/时区/授权范围随项返回。
+    metrics = store.wearable_metrics_inventory(user["user_id"], start.isoformat(), end.isoformat())
     return {
         "available": bool(real) and not unavailable,
         "reason": "device_unavailable" if unavailable else ("no_recent_data" if not real else None),
         "source": real[0]["source"] if real else None,
         "source_name": real[0]["source_name"] if real else None,
-        "last_sync_at": max((r["created_at"] for r in real), default=None),
+        "last_sync_at": max((r.get("collected_at") or r["created_at"] for r in real), default=None),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
+        "metrics": metrics,
     }
 
 
@@ -790,12 +794,46 @@ def get_topics(
     # 演示/示例话题带 demo=true；真实内容必须同时具备 source 与可访问 url。
     if role is not None:
         role = check_role(role)
+    settings = store.get_topic_settings(user["user_id"])
+    # 检索输入只取本人已授权的公开兴趣关键词（首次问答的 interests / research_topics），
+    # 私聊正文、健康读数与账号密钥从不作为外部兴趣检索输入。
+    if interest is None:
+        profile = store.get_onboarding(user["user_id"]) or {}
+        interest = "、".join((profile.get("interests") or []) + (profile.get("research_topics") or [])) or None
     items = []
     for item in store.list_topics_enriched(user["user_id"], interest, role):
         if not item["demo"] and (not item.get("source") or not item.get("url")):
             continue
+        # 用户关闭外部兴趣请求后，不再展示外部来源候选，只保留示例/已缓存本地内容。
+        if not settings["external_requests_enabled"] and not item["demo"]:
+            continue
+        # 推荐理由：按当前兴趣/搭子偏好给出可解释文字；没有命中也给出中性说明。
+        if not item.get("reason"):
+            matched = (interest and interest.strip() and any(
+                k in " ".join(str(item.get(f, "")) for f in ("title", "summary", "topic", "source_name"))
+                for k in interest.split("、") if k.strip()
+            ))
+            item["reason"] = (
+                f"与你的兴趣“{interest}”相关" if matched
+                else ("符合当前搭子的兴趣偏好" if role else "来自你关注的公开来源")
+            )
         items.append(item)
-    return {"items": items}
+    return {"items": items, "settings": settings, "interest_input": interest}
+
+
+@app.get("/v1/topics/settings", response_model=C.TopicSettingsOut)
+def get_topic_settings(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return store.get_topic_settings(user["user_id"])
+
+
+@app.post("/v1/topics/settings", response_model=C.TopicSettingsOut)
+def set_topic_settings(
+    payload: C.TopicSettingsIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    return store.set_topic_settings(
+        user["user_id"], payload.external_requests_enabled,
+        None if payload.external_requests_enabled else "user_disabled",
+    )
 
 
 @app.get("/v1/room", response_model=C.RoomOut)
@@ -1098,6 +1136,8 @@ def add_topic(
         payload.id, title, payload.summary, payload.source, payload.source_name,
         payload.url, payload.published_at, demo,
         topic=payload.topic, source_status=payload.source_status,
+        reason=payload.reason, external_id=payload.external_id,
+        fetched_at=payload.fetched_at or (clock.now_iso() if not demo else None),
     )
 
 
@@ -1296,6 +1336,42 @@ def continue_book(
     return _book_job_out(user_id, role, updated, result.get("notice"))
 
 
+@app.post("/v1/meals/analyze", response_model=C.MealAnalyzeOut)
+def analyze_meal(
+    payload: C.MealAnalyzeIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """第九轮 R9-04：餐照先给食材候选与可解释依据，份量由用户补充后再给估算范围。
+
+    只返回分析元信息，不落库、不进入聊天；真实照片仅在模型侧处理。
+    mock/示例结果显式标记 example，区分模拟、真实识别与用户填写。
+    """
+    validate_image(payload.image_base64, payload.image_mime)
+    user_id = user["user_id"]
+    config = store.provider_configs(user_id).get(payload.role, {})
+    result = companion_client.vision({
+        "image_base64": payload.image_base64,
+        "image_mime": payload.image_mime,
+        "text": payload.text,
+        "provider_config": config if config.get("api_key") else None,
+    })
+    note = str(result.get("note") or "")
+    ingredients = [str(x) for x in (result.get("ingredients") or [])]
+    mode_used = "live" if result.get("mode_used") == "live" else "mock"
+    # 示例判定：mock 模式，或 note 明示示例/未验证；真实模型识别不带这些标记。
+    example = mode_used == "mock" or any(k in note for k in ("示例", "未验证", "mock"))
+    return {
+        "ingredients": ingredients,
+        "portion": result.get("portion") if isinstance(result.get("portion"), str) else None,
+        "portion_known": bool(result.get("portion_known", False)),
+        "estimate_range_kcal": (
+            result.get("estimate_range_kcal") if isinstance(result.get("estimate_range_kcal"), str) else None
+        ),
+        "note": note,
+        "mode_used": mode_used,
+        "example": example,
+    }
+
+
 @app.get("/v1/voice/synthesize", include_in_schema=False)
 def synthesize_get_guard():
     fail(405, "method_not_allowed", "请使用 POST /v1/voice/synthesize")
@@ -1322,6 +1398,67 @@ def synthesize_voice(
     }
 
 
+def _generate_voice_confirm_reply(
+    user: dict[str, Any], mode: str, text: str, request_id: str
+) -> dict[str, Any]:
+    """第九轮：语音修订稿确认后进入与原 /v1/chat/{mode}/turn 相同的对话生成链。
+
+    返回统一结构：messages（含用户修订稿与搭子回复）、notice、mode_used。
+    用户修订稿只落库一次（由调用方在确认成功后调用本函数），随后按幂等 request_id 缓存整段结果。
+    """
+    user_id = user["user_id"]
+    today = _today_of(user)
+    personas = [
+        {"role": c["role"], "name": c["name"], "age": c["age"], "keywords": c["keywords"]}
+        for c in store.list_companions(user_id)
+    ]
+    scopes = [mode]
+    open_tasks = [t for scope in scopes for t in store.pending_today(user_id, today, scope)]
+    context_payload = ctx.assemble(
+        user, mode, request_id=request_id, text=text, topic=None,
+        share_summary=False, personas=personas, open_tasks=open_tasks,
+        reminders=[], today=today, topic_candidates=store.list_topics(user_id),
+    )
+    configs = store.provider_configs(user_id)
+    request: dict[str, Any] = {
+        "mode": mode,
+        "text": text,
+        "topic": None,
+        "image_base64": None,
+        "image_mime": None,
+        "audio_base64": None,
+        "audio_mime": None,
+        "personas": context_payload["companions"],
+        "provider_configs": {role: configs[role] for role in scopes if role in configs},
+        "context": context_payload,
+    }
+    missing_key = any(
+        configs.get(role, {}).get("provider_id", "mock") != "mock" and not configs[role].get("api_key")
+        for role in scopes
+    )
+    if missing_key:
+        result = companion_client.mock_turn(request)
+        result["notice"] = "模型密钥缺失（重启后需重填），已使用 mock；未发送任何身心数据。"
+    else:
+        result = companion_client.turn(request)
+
+    incoming = [{"speaker": "user", "text": text, "mood": "neutral"}]
+    model_messages = []
+    for msg in result.get("messages", []):
+        model_messages.append({
+            "speaker": msg.get("speaker") if msg.get("speaker") in ("physical", "psychological") else mode,
+            "text": str(msg.get("text", "")),
+            "mood": msg.get("mood") if msg.get("mood") in ALLOWED_MOODS else "neutral",
+            "topic_id": None,
+        })
+    stored = store.add_messages(user_id, mode, incoming + model_messages)
+    return {
+        "messages": stored,
+        "notice": result.get("notice"),
+        "mode_used": result.get("mode_used", "mock"),
+    }
+
+
 @app.post("/v1/voice/transcript/confirm", response_model=C.TranscriptConfirmOut)
 def confirm_transcript(
     payload: C.TranscriptConfirmIn, user: dict[str, Any] = Depends(current_user)
@@ -1330,18 +1467,44 @@ def confirm_transcript(
     transcript = store.get_voice_transcript(user_id, payload.transcript_id)
     if not transcript:
         fail(404, "transcript_not_found", "转写草稿不存在")
-    if transcript["confirmed"]:
-        fail(409, "transcript_already_confirmed", "该转写草稿已确认")
+
+    # 幂等：同一 request_id 的重试直接返回首次结果，不重复落库。
     cached = store.get_turn_response(user_id, payload.request_id)
     if cached and cached.get("messages"):
-        return {"message": cached["messages"][-1], "state": "confirmed"}
-    store.mark_transcript_confirmed(user_id, payload.transcript_id, payload.mode)
-    stored = store.add_messages(user_id, payload.mode, [{
-        "speaker": "user", "text": transcript["text"], "mood": "neutral",
-    }])
-    message = stored[-1] if stored else {}
-    store.save_turn_response(user_id, payload.request_id, payload.mode, {"messages": stored})
-    return {"message": message, "state": "confirmed"}
+        return {
+            "message": cached["messages"][0],
+            "messages": cached["messages"],
+            "notice": cached.get("notice"),
+            "mode_used": cached.get("mode_used", "mock"),
+            "state": "confirmed",
+        }
+
+    if transcript["confirmed"]:
+        fail(409, "transcript_already_confirmed", "该转写草稿已确认")
+
+    # 修订稿优先：用户编辑后的正文才落库并进入生成链；未编辑则用原始转写。
+    edited = (payload.edited_text or "").strip()
+    final_text = edited or store.confirmed_edited_text(transcript)
+    if not final_text:
+        fail(400, "empty_transcript", "转写稿为空，无法确认")
+
+    confirmed = store.mark_transcript_confirmed(
+        user_id, payload.transcript_id, payload.mode, edited_text=edited or None
+    )
+    if confirmed is None:
+        fail(409, "transcript_already_confirmed", "该转写草稿已被确认，请重试当前请求")
+
+    result = _generate_voice_confirm_reply(user, payload.mode, final_text, payload.request_id)
+    response = {**result, "mode": payload.mode}
+    store.save_turn_response(user_id, payload.request_id, payload.mode, response)
+    messages = result["messages"]
+    return {
+        "message": messages[0] if messages else {},
+        "messages": messages,
+        "notice": result.get("notice"),
+        "mode_used": result.get("mode_used", "mock"),
+        "state": "confirmed",
+    }
 
 
 @app.get("/v1/room/watch", response_model=C.WatchRoomOut)

@@ -83,7 +83,24 @@ fun DiaryScreen(
     var editing by remember { mutableStateOf<JournalEntry?>(null) }
     var manageCategories by remember { mutableStateOf(false) }
     var savingChecklist by remember { mutableStateOf(false) }
+    // 第 08 轮：手账待办「加入计划」状态（key = entryId|todoId），重启后由服务端查询回填。
+    var joinedTodos by remember { mutableStateOf(setOf<String>()) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(repo, selectedDay, calendar) {
+        val entries = calendar?.entries.orEmpty().filter { it.day == selectedDay }
+        if (entries.isEmpty()) return@LaunchedEffect
+        val joined = mutableSetOf<String>()
+        entries.forEach { entry ->
+            entry.todos.forEach { todo ->
+                when (val r = repo.getTodoPlanStatus(entry.id, todo.id)) {
+                    is ServiceResult.Ok -> if (r.data.joined) joined += "${entry.id}|${todo.id}"
+                    else -> {}
+                }
+            }
+        }
+        joinedTodos = joined
+    }
 
     LaunchedEffect(repo, month, retry) {
         calendar = null
@@ -133,29 +150,51 @@ fun DiaryScreen(
             val entries = calendar?.entries.orEmpty().filter { it.day == selectedDay }
             if (calendar != null && entries.isEmpty()) Text("这一天还没有日记", color = MutedInk)
             entries.forEach { entry ->
-                JournalDetails(entry, categories, enabled = !savingChecklist, onEdit = { editing = entry }) { todo ->
-                    if (!savingChecklist) {
-                        savingChecklist = true
-                        scope.launch {
-                            try {
-                                val updated = entry.copy(todos = entry.todos.map {
-                                    if (it.id == todo.id) it.copy(done = !it.done) else it
-                                })
-                                when (val result = repo.editJournal(updated)) {
-                                    is ServiceResult.Ok -> {
-                                        calendar = calendar?.let { loaded ->
-                                            loaded.copy(entries = loaded.entries.map { if (it.id == entry.id) result.data else it })
+                JournalDetails(
+                    entry, categories, enabled = !savingChecklist, onEdit = { editing = entry },
+                    joinedTodos = joinedTodos,
+                    onPlan = { todo ->
+                        if (!savingChecklist && "${entry.id}|${todo.id}" !in joinedTodos) {
+                            savingChecklist = true
+                            scope.launch {
+                                try {
+                                    when (val result = repo.planFromTodo(entry.id, todo.id)) {
+                                        is ServiceResult.Ok -> {
+                                            joinedTodos = joinedTodos + "${entry.id}|${todo.id}"
+                                            error = null
                                         }
-                                        error = null
+                                        is ServiceResult.Err -> error = result.message
                                     }
-                                    is ServiceResult.Err -> error = result.message
+                                } finally {
+                                    savingChecklist = false
                                 }
-                            } finally {
-                                savingChecklist = false
+                            }
+                        }
+                    },
+                    onToggle = { todo ->
+                        if (!savingChecklist) {
+                            savingChecklist = true
+                            scope.launch {
+                                try {
+                                    val updated = entry.copy(todos = entry.todos.map {
+                                        if (it.id == todo.id) it.copy(done = !it.done) else it
+                                    })
+                                    when (val result = repo.editJournal(updated)) {
+                                        is ServiceResult.Ok -> {
+                                            calendar = calendar?.let { loaded ->
+                                                loaded.copy(entries = loaded.entries.map { if (it.id == entry.id) result.data else it })
+                                            }
+                                            error = null
+                                        }
+                                        is ServiceResult.Err -> error = result.message
+                                    }
+                                } finally {
+                                    savingChecklist = false
+                                }
                             }
                         }
                     }
-                }
+                )
             }
         } else {
             Text("日记", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink)
@@ -247,7 +286,10 @@ private fun JournalCalendar(
 
 @Composable
 private fun JournalDetails(
-    entry: JournalEntry, categories: List<JournalCategory>, enabled: Boolean, onEdit: () -> Unit, onToggle: (JournalTodo) -> Unit
+    entry: JournalEntry, categories: List<JournalCategory>, enabled: Boolean, onEdit: () -> Unit,
+    joinedTodos: Set<String> = emptySet(),
+    onPlan: (JournalTodo) -> Unit = {},
+    onToggle: (JournalTodo) -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
@@ -261,11 +303,16 @@ private fun JournalDetails(
         if (entry.todos.isEmpty()) Text("暂无待办", color = MutedInk)
         entry.todos.forEach { item ->
             val category = categories.find { it.id == item.categoryId }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val joined = "${entry.id}|${item.id}" in joinedTodos
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Checkbox(item.done, onCheckedChange = { onToggle(item) }, enabled = enabled)
                 Box(Modifier.size(9.dp).background(categoryColor(category), CircleShape))
                 Spacer(Modifier.width(7.dp))
-                Text((category?.name?.plus(" · ") ?: "") + item.title)
+                Text((category?.name?.plus(" · ") ?: "") + item.title,
+                    modifier = Modifier.weight(1f))
+                TextButton(enabled = enabled && !joined, onClick = { onPlan(item) }) {
+                    Text(if (joined) "已加入" else "加入计划", fontSize = 11.sp)
+                }
             }
         }
     }

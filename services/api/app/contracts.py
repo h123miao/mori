@@ -135,7 +135,10 @@ class TopicItem(BaseModel):
     source_kind: str = "example"  # real_github（真实原链接）/ example（新闻示例）/ real
     topic: Optional[str] = None
     freshness: str = "fresh"       # fresh / expired
-    source_status: str = "ok"      # ok / unavailable
+    source_status: str = "ok"      # ok / unavailable / rate_limited / network_error
+    reason: Optional[str] = None   # 推荐理由：为何按当前兴趣/搭子偏好推荐
+    external_id: Optional[str] = None
+    fetched_at: Optional[str] = None
 
 
 class SessionIn(BaseModel):
@@ -309,6 +312,11 @@ class WearableRecordIn(BaseModel):
     source: Literal["wearable", "demo"]
     source_name: str
     external_id: Optional[str] = None
+    # 第 08 轮：来源溯源——采集时间/时区/授权范围/数据类型。
+    collected_at: Optional[str] = None
+    timezone: Optional[str] = None
+    authorization_scope: Optional[str] = None
+    data_type: Optional[str] = None
 
 
 class WearableImportIn(BaseModel):
@@ -409,6 +417,21 @@ class ReminderOut(BaseModel):
 
 # ---------- 穿戴 / 记忆 / 话题 ----------
 
+class WearableMetricStatus(BaseModel):
+    metric_key: str
+    label: str
+    scope: str
+    available: bool
+    value: Optional[Union[int, float, str]] = None
+    unit: Optional[str] = None
+    source_name: Optional[str] = None
+    collected_at: Optional[str] = None
+    timezone: Optional[str] = None
+    authorization_scope: Optional[str] = None
+    data_type: Optional[str] = None
+    display: str  # 有值显示 值+单位，无来源显示「暂无记录」
+
+
 class WearableStatusOut(BaseModel):
     available: bool
     reason: Optional[str] = None
@@ -417,6 +440,7 @@ class WearableStatusOut(BaseModel):
     last_sync_at: Optional[str] = None
     window_start: str
     window_end: str
+    metrics: list[WearableMetricStatus] = Field(default_factory=list)
 
 
 class WearableImportOut(BaseModel):
@@ -490,7 +514,20 @@ class TopicIn(BaseModel):
     published_at: Optional[str] = None
     demo: bool = False
     topic: Optional[str] = None
-    source_status: Literal["ok", "unavailable"] = "ok"
+    source_status: Literal["ok", "unavailable", "rate_limited", "network_error"] = "ok"
+    reason: Optional[str] = None
+    external_id: Optional[str] = None
+    fetched_at: Optional[str] = None
+
+
+class TopicSettingsOut(BaseModel):
+    """外部兴趣请求开关：关闭后只展示已缓存/示例来源，不发起新请求。"""
+    external_requests_enabled: bool = True
+    reason: Optional[str] = None
+
+
+class TopicSettingsIn(BaseModel):
+    external_requests_enabled: bool
 
 
 class ExampleSeedOut(BaseModel):
@@ -501,7 +538,8 @@ class ExampleSeedOut(BaseModel):
 # ---------- 第六轮：断点人生书 / 语音 / 热点 / 小家 ----------
 
 class BookJobIn(BaseModel):
-    max_age: int = Field(ge=18, le=80)
+    # 第 08 轮：末龄来自角色卡选择的年龄（可为低龄），不再强制 >=18。
+    max_age: int = Field(ge=1, le=80)
     target_chars: int = Field(default=60000, ge=1000, le=200000)
     retry_on_failure: bool = True
 
@@ -550,6 +588,24 @@ class CompanionOut(BaseModel):
     book_max_age: int = 0
 
 
+class MealAnalyzeIn(BaseModel):
+    """第九轮 R9-04：餐照分析。图片必填，用户补充的份量/食材走 text。"""
+    image_base64: str = Field(min_length=1)
+    image_mime: str = "image/jpeg"
+    text: Optional[str] = None
+    role: Role = "physical"
+
+
+class MealAnalyzeOut(BaseModel):
+    ingredients: list[str] = Field(default_factory=list)
+    portion: Optional[str] = None
+    portion_known: bool = False
+    estimate_range_kcal: Optional[str] = None
+    note: str = ""
+    mode_used: Literal["mock", "live"] = "mock"
+    example: bool = True  # 示例候选标记；即使 mode_used=live 也据 note/source 判定
+
+
 class SynthesizeIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     role: Role
@@ -567,10 +623,17 @@ class TranscriptConfirmIn(BaseModel):
     transcript_id: str
     request_id: str
     mode: Literal["physical", "psychological"]
+    # 第九轮：用户可编辑转写草稿；确认时提交修订稿。留空时回退到原始转写文本。
+    edited_text: Optional[str] = None
 
 
 class TranscriptConfirmOut(BaseModel):
+    # message 保留为兼容字段：落库的用户修订稿（speaker=user）。
     message: Message
+    # 第九轮：确认后进入原会话对话生成链，返回真实搭子回复与整段历史。
+    messages: list[Message] = Field(default_factory=list)
+    notice: Optional[str] = None
+    mode_used: Literal["mock", "live"] = "mock"
     state: Literal["confirmed"] = "confirmed"
 
 

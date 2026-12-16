@@ -264,15 +264,24 @@ class ApiRepository(
         answers.mood?.let { body.put("mood", it) }
         answers.emotionalPressure?.let { body.put("emotional_pressure", it) }
         answers.financialPressure?.let { body.put("financial_pressure", it) }
-        // draft_text 保留为端上一章草稿的本地语义；服务端合同里没有该字段则不强制提交
         return when (val r = request("POST", "/v1/onboarding", body.toString())) {
-            is HttpOutcome.Body -> when (val account = getAccount()) {
-                is ServiceResult.Err -> account
-                is ServiceResult.Ok -> {
-                    val updated = account.data.copy(onboardingComplete = true, token = token, displayName = displayName)
-                    lastAccount = updated
-                    lastAccountToken = token
-                    ServiceResult.Ok(updated)
+            is HttpOutcome.Body -> {
+                // R9-01：用户编辑后的第一章正文经业务接口保存（PATCH /v1/diaries/{id}）。
+                // draft 是用户在确认页看到的最终正文（可能编辑过，也可能留白），原样回写；
+                // 留白时写入空串，不冒充服务端默认稿。
+                val response = JSONObject(r.text)
+                response.optJSONObject("draft")?.optString("id")?.takeIf { it.isNotBlank() }?.let { diaryId ->
+                    val patch = JSONObject().put("body", draft).put("status", "confirmed")
+                    request("PATCH", "/v1/diaries/$diaryId", patch.toString())
+                }
+                when (val account = getAccount()) {
+                    is ServiceResult.Err -> account
+                    is ServiceResult.Ok -> {
+                        val updated = account.data.copy(onboardingComplete = true, token = token, displayName = displayName)
+                        lastAccount = updated
+                        lastAccountToken = token
+                        ServiceResult.Ok(updated)
+                    }
                 }
             }
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
@@ -540,6 +549,23 @@ class ApiRepository(
     override suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry> =
         serviceWrite("PATCH", "/v1/journal/entries/${entry.id}", entry.editJson().toString()) { it.toJournalEntry() }
 
+    override suspend fun planFromTodo(entryId: String, todoId: String): ServiceResult<TodoPlan> =
+        servicePost("/v1/journal/entries/$entryId/todos/$todoId/plan", "{}") { o ->
+            TodoPlan(parseTask(o.getJSONObject("task")), o.optBoolean("created"))
+        }
+
+    override suspend fun getTodoPlanStatus(entryId: String, todoId: String): ServiceResult<TodoPlanStatus> =
+        when (val r = request("GET", "/v1/journal/entries/$entryId/todos/$todoId/plan", null)) {
+            is HttpOutcome.Body -> try {
+                val o = JSONObject(r.text)
+                val task = if (o.optBoolean("joined") && !o.isNull("task")) parseTask(o.getJSONObject("task")) else null
+                ServiceResult.Ok(TodoPlanStatus(
+                    o.optString("entry_id"), o.optString("todo_id"), o.optBoolean("joined"), task
+                ))
+            } catch (e: Exception) { ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "计划状态解析失败：${e.message}") }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+
     override suspend fun saveJournalCategory(id: String?, name: String, color: String): ServiceResult<JournalCategory> {
         val payload = JSONObject().put("name", name).put("color", color).toString()
         return if (id == null) servicePost("/v1/journal/categories", payload) { it.toJournalCategory() }
@@ -596,15 +622,87 @@ class ApiRepository(
 
     // ---------------- 语音 ----------------
 
-    override suspend fun transcribeVoice(audioPath: String): ServiceResult<String> =
+    override suspend fun transcribeVoice(audioPath: String): ServiceResult<VoiceTranscript> =
         when (val r = upload("/v1/voice/transcribe", audioPath)) {
             is HttpOutcome.Body -> decode(r.text) {
                 val text = it.optString("text").trim()
                 if (text.isEmpty()) throw IllegalStateException("识别结果为空")
-                text
+                VoiceTranscript(
+                    text = text,
+                    id = it.optString("id").takeIf { v -> v.isNotBlank() },
+                    modeUsed = it.optString("mode_used", "mock"),
+                    note = it.optString("note")
+                )
             }
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
         }
+
+    /**
+     * R9-04：餐照食材候选分析。POST /v1/meals/analyze。
+     */
+    override suspend fun analyzeMeal(image: ChatImage, text: String?, role: String): ServiceResult<MealAnalysis> {
+        val obj = JSONObject()
+            .put("image_base64", image.base64)
+            .put("image_mime", image.mimeType)
+            .put("role", role)
+        text?.let { obj.put("text", it) }
+        return when (val r = request("POST", "/v1/meals/analyze", obj.toString())) {
+            is HttpOutcome.Body -> decode(r.text) { json ->
+                val ingredients = json.optJSONArray("ingredients")?.let { arr ->
+                    (0 until arr.length()).map { arr.optString(it) }
+                } ?: emptyList()
+                MealAnalysis(
+                    ingredients = ingredients,
+                    portion = json.optString("portion").takeIf { it.isNotBlank() },
+                    portionKnown = json.optBoolean("portion_known", false),
+                    estimateRangeKcal = json.optString("estimate_range_kcal").takeIf { it.isNotBlank() },
+                    note = json.optString("note"),
+                    modeUsed = json.optString("mode_used", "mock"),
+                    example = json.optBoolean("example", true)
+                )
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    /**
+     * R9-04：确认修订稿。POST /v1/voice/transcript/confirm，
+     * 返回整段消息（用户修订稿 + 搭子回复），合并进当前会话桶。
+     */
+    override suspend fun confirmVoiceTranscript(
+        accountId: String, mode: String, transcriptId: String?,
+        requestId: String, editedText: String
+    ): ServiceResult<List<Message>> {
+        if (transcriptId.isNullOrBlank()) {
+            // 没有 transcript_id（例如 Demo/旧服务）：回退到普通 turn，不假装确认成功
+            return sendTurn(accountId, mode, editedText, null)
+        }
+        val obj = JSONObject()
+            .put("transcript_id", transcriptId)
+            .put("request_id", requestId)
+            .put("mode", mode)
+            .put("edited_text", editedText)
+        val k = "$accountId|$mode"
+        return when (val r = request("POST", "/v1/voice/transcript/confirm", obj.toString())) {
+            is HttpOutcome.Body -> {
+                val response: JSONObject
+                val incoming = try {
+                    response = JSONObject(r.text)
+                    val arr = response.optJSONArray("messages") ?: JSONArray()
+                    (0 until arr.length()).map { parseMessage(arr.getJSONObject(it), k) }
+                } catch (e: Exception) {
+                    return ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "确认回复解析失败：${e.message}")
+                }
+                val merged: List<Message> = (cache.messages[k] ?: emptyList()) + incoming
+                cache.messages[k] = merged
+                val notice = response.str("notice") ?: if (response.optString("mode_used") == "mock") {
+                    "本轮为模型演示回复"
+                } else null
+                ServiceResult.Ok(merged, notice, response.str("journal_anchor_id"))
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
 
     // ==================== 第 06 轮新增能力 ====================
 
@@ -682,6 +780,38 @@ class ApiRepository(
             is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
         }
     }
+
+    /** 第 08 轮：保存角色卡（PUT /v1/companions/{role}），随后用该年龄生成人生书。 */
+    override suspend fun updateCompanion(role: String, name: String, age: Int, keywords: List<String>): ServiceResult<Companion> {
+        val arr = JSONArray(); keywords.forEach { arr.put(it) }
+        val body = JSONObject().put("name", name).put("age", age).put("keywords", arr).toString()
+        return when (val r = request("PUT", "/v1/companions/$role", body)) {
+            is HttpOutcome.Body -> try {
+                ServiceResult.Ok(parseCompanion(JSONObject(r.text)))
+            } catch (e: Exception) {
+                ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "角色卡解析失败：${e.message}")
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
+    /** 第 08 轮：小家旁观状态（GET /v1/room/watch），双气泡 + 情绪标签。 */
+    override suspend fun watchRoom(): ServiceResult<WatchRoom> =
+        serviceGet("/v1/room/watch") { json ->
+            val bubbleArr = json.optJSONArray("bubbles") ?: JSONArray()
+            val bubbles = (0 until bubbleArr.length()).map { i ->
+                val o = bubbleArr.getJSONObject(i)
+                WatchBubble(o.optString("role"), o.optString("text"), o.optString("mood", "neutral"))
+            }
+            val tagArr = json.optJSONArray("mood_tags") ?: JSONArray()
+            val tags = (0 until tagArr.length()).map { i ->
+                val o = tagArr.getJSONObject(i)
+                MoodTag(o.optString("role"), o.optString("mood", "neutral"),
+                    o.optString("basis", "fictional"), o.optString("source", ""))
+            }
+            WatchRoom(bubbles, tags,
+                json.optString("physical_outfit", ""), json.optString("psychological_outfit", ""))
+        }
 
     /** 单一搭子人生书进度：GET /v1/companions/{role}/book */
     override suspend fun getBook(role: String): ServiceResult<BookState> =
@@ -829,7 +959,8 @@ class ApiRepository(
         o.optString("id"), o.optString("title"), o.optString("summary"),
         o.optString("source"), o.optString("source_name"),
         o.str("url"), o.optString("published_at"),
-        o.optBoolean("demo"), o.optBoolean("interested")
+        o.optBoolean("demo"), o.optBoolean("interested"),
+        o.str("reason"), o.optString("source_status", "ok"), o.optString("source_kind", "example")
     )
 
     private fun parseCompanion(o: JSONObject): Companion {

@@ -26,8 +26,8 @@ import httpx
 # 回放脚本是自包含的验收工具：只通过 HTTP 调用服务，不 import app。
 # 这样即使单独把本文件拷到干净机器、cwd 不是 services/api，也能直接运行。
 # 版本元数据在脚本内声明，并通过 GET /v1/version 与线上服务核对（不一致会在日志里标注）。
-ROUND = "round7/tasks-reports"
-SCRIPT_VERSION = "1.4.0"
+ROUND = "round8/wearable-recommend"
+SCRIPT_VERSION = "1.5.0"
 COMPANION_SERVICE_VERSION = "0.2.0"
 COMPANION_SERVICE_PROVIDER = "mock"
 
@@ -605,6 +605,66 @@ def main() -> int:
         ))
         check("不感兴趣切换生效", interest_off.get("interested") is False)
         client.post(f"/v1/topics/{r6_gh.get('id')}/interest", json={}, headers=auth)  # 复原
+
+        # ===== 第 08 轮：穿戴溯源 / 兴趣推荐开关与去重 / 计划状态 =====
+        print("\n===== 第 08 轮新增：穿戴溯源与兴趣推荐 =====")
+        wr_records = [{
+            "day": "2026-12-11", "metric_key": "steps", "value": 7777, "unit": "步",
+            "source": "wearable", "source_name": "回放手环",
+            "external_id": f"r8-steps-{RUN_ID}",
+            "collected_at": "2026-12-11T09:55:00+08:00", "timezone": "Asia/Shanghai",
+            "authorization_scope": "companion_reference", "data_type": "steps_count",
+        }]
+        wr_imp = show("POST /v1/wearables/import（带溯源字段）", client.post(
+            "/v1/wearables/import", json={"records": wr_records}, headers=auth
+        ))
+        check("溯源记录入库", wr_imp.get("accepted", 0) >= 1)
+        wr_state = show("GET /v1/wearables/state（逐项指标）", client.get(
+            "/v1/wearables/state", headers=auth
+        ))
+        wr_metrics = {m["metric_key"]: m for m in wr_state.get("metrics", [])}
+        steps_metric = wr_metrics.get("steps", {})
+        check("穿戴记录带采集时间/时区/授权范围",
+              steps_metric.get("collected_at") == "2026-12-11T09:55:00+08:00"
+              and steps_metric.get("timezone") == "Asia/Shanghai"
+              and steps_metric.get("authorization_scope") == "companion_reference")
+        check("心理指标无来源显示暂无记录",
+              wr_metrics.get("mood", {}).get("display") == "暂无记录"
+              and wr_metrics.get("stress", {}).get("display") == "暂无记录")
+        check("运动指标已纳入清单", "activity" in wr_metrics)
+
+        # 外部兴趣请求开关：关闭后外部来源隐藏，重开恢复。
+        t_off = show("POST /v1/topics/settings（关闭外部兴趣）", client.post(
+            "/v1/topics/settings", json={"external_requests_enabled": False}, headers=auth
+        ))
+        check("外部兴趣开关可关闭", t_off.get("external_requests_enabled") is False)
+        hidden = show("GET /v1/topics（关闭后仅示例）", client.get("/v1/topics", headers=auth))
+        check("关闭后不展示外部来源",
+              all(t.get("demo") for t in hidden.get("items", [])))
+        client.post("/v1/topics/settings", json={"external_requests_enabled": True}, headers=auth)  # 复原
+
+        # 同一外部来源去重：换 id 重推返回原条目。
+        dedup_base = {
+            "source": "github", "source_name": "GitHub Trending",
+            "url": "https://github.com/mori/replay-recommend", "published_at": "2026-12-11",
+            "demo": False, "topic": "推荐",
+        }
+        d1 = client.post("/v1/topics", headers=auth, json={
+            **dedup_base, "id": f"r8-dedup-{RUN_ID}", "title": "推荐开源项目",
+            "summary": "同一外部来源", "external_id": f"gh:mori/replay-{RUN_ID}",
+            "reason": "兴趣匹配",
+        }).json()
+        d2 = show("POST /v1/topics（同一外部来源去重）", client.post(
+            "/v1/topics", headers=auth, json={
+                **dedup_base, "id": f"r8-dedup-{RUN_ID}-dup", "title": "重复推送",
+                "summary": "重复", "external_id": f"gh:mori/replay-{RUN_ID}", "reason": "重复",
+            }
+        ))
+        check("同一外部来源不重复推送", d2.get("id") == d1.get("id"))
+        topics_reason = show("GET /v1/topics（推荐理由）", client.get("/v1/topics", headers=auth))
+        check("话题带推荐理由",
+              any(t.get("reason") for t in topics_reason.get("items", [])))
+
         client.post("/v1/chat/watch/turn", json={
             "request_id": f"r6-watch-{RUN_ID}", "topic": "wellbeing",
         }, headers=auth)

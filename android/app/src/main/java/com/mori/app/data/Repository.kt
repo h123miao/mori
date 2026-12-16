@@ -42,6 +42,11 @@ interface MoriRepository {
     suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry>
     suspend fun saveJournalCategory(id: String?, name: String, color: String): ServiceResult<JournalCategory>
 
+    /** 手账待办「加入计划」：幂等，同一待办重复调用返回同一任务（created=false）。 */
+    suspend fun planFromTodo(entryId: String, todoId: String): ServiceResult<TodoPlan>
+    /** 查询待办是否已加入计划，供按钮重启后显示「已加入」状态。 */
+    suspend fun getTodoPlanStatus(entryId: String, todoId: String): ServiceResult<TodoPlanStatus>
+
     suspend fun getMemories(accountId: String): ServiceResult<List<MemoryItem>>
     suspend fun addMemory(accountId: String, content: String, source: String): ServiceResult<List<MemoryItem>>
     suspend fun deleteMemory(accountId: String, id: String, kind: String = "diary",
@@ -55,7 +60,27 @@ interface MoriRepository {
      * 真实录音转写：入参是本地录音文件路径，返回待用户确认的文本。
      * 失败必须如实返回 Err（无服务/无权限/识别失败），不得静默改用演示文本。
      */
-    suspend fun transcribeVoice(audioPath: String): ServiceResult<String>
+    suspend fun transcribeVoice(audioPath: String): ServiceResult<VoiceTranscript>
+
+    /**
+     * R9-04：餐照食材候选分析。先给候选，用户补份量后再次调用得到可解释范围。
+     * 默认实现返回标注为示例的候选，兼容未实现该接口的 Demo 数据源。
+     */
+    suspend fun analyzeMeal(image: ChatImage, text: String?, role: String = "physical"): ServiceResult<MealAnalysis> =
+        ServiceResult.Ok(MealAnalysis(
+            ingredients = listOf("米饭（示例候选）", "青菜（示例候选）"),
+            note = "演示模式：食材为示例候选，请补充份量。", example = true
+        ))
+
+    /**
+     * R9-04：确认转写修订稿。提交用户编辑后的正文与 transcript_id，
+     * 服务端只落库一次并进入原会话对话生成链，返回整段消息（含搭子回复）。
+     * 默认实现走普通 chat turn，兼容未实现该接口的 Demo 数据源。
+     */
+    suspend fun confirmVoiceTranscript(
+        accountId: String, mode: String, transcriptId: String?,
+        requestId: String, editedText: String
+    ): ServiceResult<List<Message>> = sendTurn(accountId, mode, editedText, null)
 
     /** 健康探针：GET /health，用于服务状态展示与离线判定 */
     suspend fun ping(): ServiceResult<String>
@@ -115,4 +140,17 @@ interface MoriRepository {
     /** 编辑已有日记（PATCH /v1/diaries/{diary_id}）。 */
     suspend fun updateDiary(entryId: String, title: String?, body: String?): ServiceResult<DiaryEntry> =
         ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持日记编辑")
+
+    // ==================== 第 08 轮新增能力 ====================
+
+    /** 保存角色卡（角色名/年龄/关键词）到业务服务 PUT /v1/companions/{role}。 */
+    suspend fun updateCompanion(role: String, name: String, age: Int, keywords: List<String>): ServiceResult<Companion> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持保存角色卡")
+
+    /**
+     * 小家旁观状态：GET /v1/room/watch，返回两位搭子本轮公开发言气泡与情绪标签。
+     * 只取每轮公开发言，不混入私聊原文。
+     */
+    suspend fun watchRoom(): ServiceResult<WatchRoom> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持小家旁观状态")
 }

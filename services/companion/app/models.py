@@ -394,7 +394,8 @@ class BookStartRequest(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     age: int = Field(ge=1, le=120)
     keywords: list[str] = Field(default_factory=list, max_length=12)
-    max_age: int = Field(ge=18, le=80)
+    # 第 08 轮：末龄来自角色卡选择的年龄（可为低龄），不再强制 >=18。
+    max_age: int = Field(ge=1, le=80)
     target_chars: int = Field(default=60000, ge=1000, le=200000)
     # Account isolation: two accounts with the SAME persona must not share a book.
     # Optional for backward compatibility with legacy direct callers.
