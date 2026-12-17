@@ -1,6 +1,6 @@
-# MORI Android 前端源码 · 0.2.2-demo
+# MORI Android 前端源码 · 0.2.4-r9-test
 
-- 应用标识为 `com.mori.app`，版本为 `0.2.2-demo`，构建号为 `4`。
+- 应用标识为 `com.mori.app`，版本为 `0.2.4-r9-test`，构建号为 `6`。
 - 在 Android Studio 打开包含 `settings.gradle.kts` 的目录。Windows 上使用英文路径构建。
 
 ## 环境
@@ -59,7 +59,7 @@
   `AppContainer.kt`、`DemoPersistence.kt`、`Clock.kt`
 - `ui/screens/` — 聊天（含餐照预览/补份量）、记忆与穿戴、旁观、报告、问卷、会话门；
   `ui/media/VoiceRecorder.kt` — 真实录音
-- `app/src/test/java/com/mori/app/DemoRepositoryTest.kt` — 16 个单元测试
+- `app/src/test/java/com/mori/app/DemoRepositoryTest.kt` — Demo 仓库回归测试
 - `scripts/` — 模拟器回归脚本与 8000 桩服务
 
 ## 边界
