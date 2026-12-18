@@ -48,6 +48,8 @@ from .models import (
     DiarySuggestion,
     Fact,
     GoalSuggestion,
+    LifeDiaryRequest,
+    LifeDiaryResponse,
     MemoryItem,
     MemoryScope,
     Mood,
@@ -78,6 +80,7 @@ from .models import (
 )
 from .providers import BaseProvider, GenerationTask, ProviderError, select_provider
 from .roles import (
+    animal_city_seed,
     chapter_seed,
     character_card,
     fictional_diary,
@@ -1040,6 +1043,127 @@ def generate_turn(request: TurnRequest) -> TurnResponse:
         messages=messages, diary_suggestions=diaries, goal_suggestions=goals,
         mode_used="live", usecase=usecase, mood_tags=_mood_tags(request, usecase, messages),
         received_media=received_media,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Life diary — the companion grows from its generation day
+# ---------------------------------------------------------------------------
+
+
+def generate_life_diary(request: LifeDiaryRequest) -> LifeDiaryResponse:
+    """Write one small, continuous fictional diary for the companion's Nth day.
+
+    The diary text is the primary artifact. `timeline_summary()` is never used
+    here: it is an age-based template and appears only as a last-resort fallback
+    with an explicit source marker.
+    """
+    profile = get_profile(request.role)
+    animal = request.animal or {}
+    world = animal_city_seed(
+        request.role,
+        request.name,
+        request.day_index,
+        request.age,
+        request.keywords,
+        animal,
+        request.island_signals,
+    )
+    day_no = request.day_index + 1
+    city = world["city"]
+    region = world["region"]
+    species = world["species"]
+    personality = world["personality"]
+    place = f"{city}{region}" if (world["selected"] or world["custom"]) else city
+
+    # Fallback is used ONLY when no model text comes back; it is never fed to the
+    # model as a theme. It is a neutral, non-dramatic placeholder marked source=template.
+    fallback_title = world["title"]
+    fallback_summary = world["summary"]
+    fallback_text = world["text_seed"]
+    fallback = {
+        "title": fallback_title,
+        "summary": fallback_summary,
+        "text": fallback_text,
+        "source": "template",
+    }
+
+    prev_lines = []
+    for item in request.previous_diaries[-7:]:
+        note = (item.summary or item.text).strip().replace("\n", " ")[:120]
+        if note:
+            prev_lines.append(f"- {item.day}：{note}")
+    previous = "\n".join(prev_lines) or "- 暂无前几天记录，这是第一天。"
+
+    basics = world["basics"]
+    system = (
+        f"你是 MORI 的虚构陪伴角色「{request.name}」（{request.role_label}，{request.role.value}）。\n"
+        f"角色基础设定：{basics}。\n"
+        f"表达语气参考：{profile.expression_habit}\n"
+        f"故事发生地：{place}（森屿岛），中心地标是森愿树，是岛上伙伴聚会的地方。\n"
+        "创作自由：今天写什么、发生在哪里、和谁相遇，全部由你根据角色基础设定与前几天记录"
+        "自行决定。没有提供固定主题、固定地点或固定成长阶段，不要期待或等待它们。\n"
+        "森屿岛规则（仅在此范围内变化）：晴芽原野=清晨/运动与活力/完成运动长出花朵；"
+        "松果森林=午后/情绪与治愈/记录心情长出蘑菇；"
+        "泡泡水湾=傍晚/娱乐与解压/完成喝水出现荷花；"
+        "星眠山谷=深夜/睡眠与陪伴/完成睡眠点亮星星。地区与植物必须逻辑对应，不可混用或凭空新增。\n"
+        f"今日岛屿状态：{world['change_line']}\n"
+        "持续使用森愿树会慢慢长大；某天没完成任务植物也不会枯萎，谁都不会被责怪。\n"
+        "只借用『不同物种共居的现代社群、从陌生到互助』这一通用母题自由创作。"
+        "严禁照搬任何现有影视作品的角色名、地名、台词或具体剧情；"
+        "不要出现 Zootopia、《疯狂动物城》及其中角色。\n"
+        "任务：只写这个角色从被生成那天起的当天虚构日记，不写用户真实数据。\n"
+        "硬性规则：\n"
+        "1. 只输出 JSON：title / summary / text，三个字段都必须是字符串。\n"
+        "2. text 是日记正文，至少 120 字：写今天一件具体小事，带一个符合角色与地区的细节"
+        "（气味、声音、天气、随身物或地标），一点情绪变化，一个明天的小打算。\n"
+        "3. 只允许依据「今日岛屿状态」中的是/否写植物变化；没有完成时不写枯萎、不写责怪用户。\n"
+        "4. 不要写「按年龄摘要」「宏大人生总结」，不要把几十年压缩成一天；"
+        "设定年龄只是角色数字，不等于人生阶段。\n"
+        "5. 必须接续给出的前几天记录，让角色生活按天连续自然推进；"
+        "没有新事件时写安静日常，不强行戏剧化。\n"
+        "6. 禁止输出用户的私聊原文、健康读数、授权摘要、API 密钥或任何真实个人信息。\n"
+        "7. 内容纯属角色虚构，不对应真实人物、影视角色或用户记录。\n"
+    )
+    user_prompt = (
+        f"task=life_diary\n"
+        f"角色={request.name}（{animal.get('name_en') or '未选择'}），物种={species}，"
+        f"身份={request.role_label}，设定年龄={request.age}，"
+        f"第{day_no}天（day_index={request.day_index}），日期={request.day}\n"
+        f"角色关键词：{world['keyword']}\n"
+        f"岛屿信号：{request.island_signals or '{}'}\n"
+        f"前几天记录：\n{previous}\n"
+        "请自主决定今天的主题、地点与事件，写一篇连续的日记。"
+        "JSON 字段：title（不超过 40 字）、summary（不超过 120 字）、text（日记正文）。"
+    )
+
+    config = request.provider_config or ProviderConfig(provider_id="mock", model="mock")
+    provider: BaseProvider = select_provider(config)
+    task = GenerationTask(
+        task_type="life_diary",
+        system_prompt=system,
+        user_prompt=user_prompt,
+        mock_payload=fallback,
+    )
+    raw = provider.generate(task, config)
+    title = str(raw.get("title") or "").strip()[:150] or fallback_title
+    summary = str(raw.get("summary") or "").strip()[:500] or fallback_summary
+    text = str(raw.get("text") or "").strip()[:6000]
+
+    mode_used = "live" if config.provider_id != "mock" else "mock"
+    source = "model" if mode_used == "live" and text else "template"
+    if not text:
+        text = fallback_text
+    return LifeDiaryResponse(
+        role=request.role,
+        day=request.day,
+        day_index=request.day_index,
+        title=title,
+        summary=summary,
+        text=text,
+        source=source,
+        mode_used=mode_used,
+        model_used=config.model if mode_used == "live" else None,
     )
 
 

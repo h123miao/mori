@@ -29,6 +29,7 @@ from .generation import (
     analyze_image,
     generate_book,
     generate_book_chapters,
+    generate_life_diary,
     generate_summary,
     generate_turn,
     load_book,
@@ -43,6 +44,8 @@ from .models import (
     BookStartRequest,
     BookState,
     ErrorResponse,
+    LifeDiaryRequest,
+    LifeDiaryResponse,
     ModelTestRequest,
     ModelTestResponse,
     SynthesizeRequest,
@@ -119,6 +122,12 @@ async def version() -> VersionResponse:
 def turn(request: TurnRequest) -> TurnResponse:
     logger.info("turn mode=%s usecase_requested=%s", request.mode.value, "classified")
     return generate_turn(request)
+
+
+@app.post("/internal/v1/life-diary", response_model=LifeDiaryResponse)
+def life_diary(request: LifeDiaryRequest) -> LifeDiaryResponse:
+    logger.info("life_diary role=%s day=%s day_index=%s", request.role.value, request.day, request.day_index)
+    return generate_life_diary(request)
 
 
 @app.post("/internal/v1/book", response_model=BookResponse)

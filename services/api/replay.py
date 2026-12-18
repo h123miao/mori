@@ -26,8 +26,8 @@ import httpx
 # 回放脚本是自包含的验收工具：只通过 HTTP 调用服务，不 import app。
 # 这样即使单独把本文件拷到干净机器、cwd 不是 services/api，也能直接运行。
 # 版本元数据在脚本内声明，并通过 GET /v1/version 与线上服务核对（不一致会在日志里标注）。
-ROUND = "round8/wearable-recommend"
-SCRIPT_VERSION = "1.5.0"
+ROUND = "round9/animal-companions"
+SCRIPT_VERSION = "1.7.0"
 COMPANION_SERVICE_VERSION = "0.2.0"
 COMPANION_SERVICE_PROVIDER = "mock"
 

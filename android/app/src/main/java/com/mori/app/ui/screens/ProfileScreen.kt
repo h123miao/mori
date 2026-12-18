@@ -52,6 +52,8 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.mori.app.data.AnimalOption
+import com.mori.app.data.CustomAnimal
 import com.mori.app.data.ApiRepository
 import com.mori.app.data.Clock
 import com.mori.app.data.DataSource
@@ -125,6 +127,9 @@ fun ProfileScreen(
         }
         Spacer(Modifier.height(24.dp))
 
+        AnimalCompanionSection(repo)
+        Spacer(Modifier.height(18.dp))
+
         DeepSeekConnection(repo, onOpenSourceSwitch)
         Spacer(Modifier.height(18.dp))
         ServiceStatusCard(repo, dataSource)
@@ -153,6 +158,145 @@ fun ProfileScreen(
         Text("正式登录按已确认安排留到软件通过测试后。", fontSize = 11.sp, color = MutedInk)
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun AnimalCompanionSection(repo: MoriRepository) {
+    var options by remember { mutableStateOf<List<AnimalOption>>(emptyList()) }
+    var physicalId by remember { mutableStateOf("01") }
+    var psychologicalId by remember { mutableStateOf("07") }
+    var physicalCustom by remember { mutableStateOf<CustomAnimal?>(null) }
+    var psychologicalCustom by remember { mutableStateOf<CustomAnimal?>(null) }
+    var editing by remember { mutableStateOf<String?>(null) } // "physical" | "psychological"
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        when (val r = repo.listAnimals()) {
+            is ServiceResult.Ok -> options = r.data
+            is ServiceResult.Err -> status = "动物目录读取失败：${r.message}"
+        }
+    }
+
+    SectionTitle("选择你的动物搭子 · 森屿岛")
+    Spacer(Modifier.height(8.dp))
+    Text("可从 16 只预设里挑，也完全自定义物种、性格与世界观；两只搭子须不同，选择当天是第 1 天。", fontSize = 12.sp, color = MutedInk)
+    Spacer(Modifier.height(10.dp))
+
+    fun label(id: String, custom: CustomAnimal?): String {
+        if (custom != null) return "${custom.emoji ?: "✦"} ${custom.name} ${custom.species} · 自定义"
+        val a = options.firstOrNull { it.id == id }
+        return if (a == null) id else "${a.emoji} ${a.nameCn} ${a.nameEn} · ${a.region}"
+    }
+
+    fun nextId(current: String): String {
+        if (options.isEmpty()) return current
+        val i = options.indexOfFirst { it.id == current }
+        return options[(i + 1) % options.size].id
+    }
+
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("生活搭子", fontSize = 12.sp, color = MutedInk)
+                Text(label(physicalId, physicalCustom), fontSize = 14.sp, color = Ink)
+            }
+        }
+        Row {
+            OutlinedButton(onClick = {
+                physicalCustom = null
+                if (options.isNotEmpty()) {
+                    val i = options.indexOfFirst { it.id == physicalId }
+                    physicalId = options[(i + 1) % options.size].id
+                }
+            }) { Text("换一只") }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { editing = "physical" }) {
+                Text(if (physicalCustom == null) "自定义" else "编辑自定义")
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("心理搭子", fontSize = 12.sp, color = MutedInk)
+                Text(label(psychologicalId, psychologicalCustom), fontSize = 14.sp, color = Ink)
+            }
+        }
+        Row {
+            OutlinedButton(onClick = {
+                psychologicalCustom = null
+                if (options.isEmpty()) return@OutlinedButton
+                val i = options.indexOfFirst { it.id == psychologicalId }
+                psychologicalId = options[(i + 1) % options.size].id
+            }) { Text("换一只") }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(onClick = { editing = "psychological" }) {
+                Text(if (psychologicalCustom == null) "自定义" else "编辑自定义")
+            }
+        }
+    }
+
+    editing?.let { target ->
+        Spacer(Modifier.height(10.dp))
+        Text("自定义${if (target == "physical") "生活" else "心理"}搭子", fontSize = 13.sp, color = Ink)
+        CustomAnimalEditor(
+            initial = if (target == "physical") physicalCustom else psychologicalCustom
+        ) { custom ->
+            if (target == "physical") physicalCustom = custom else psychologicalCustom = custom
+            editing = null
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Button(
+        onClick = {
+            status = null
+            scope.launch {
+                val r = repo.selectCompanions(
+                    physical = if (physicalCustom == null) physicalId else null,
+                    psychological = if (psychologicalCustom == null) psychologicalId else null,
+                    physicalCustom = physicalCustom,
+                    psychologicalCustom = psychologicalCustom
+                )
+                status = when (r) {
+                    is ServiceResult.Ok -> r.notice ?: "两只搭子已确认，今天开始成长"
+                    is ServiceResult.Err -> "选择失败：${r.message}"
+                }
+            }
+        },
+        enabled = physicalId != psychologicalId || physicalCustom != null || psychologicalCustom != null
+    ) { Text("确认选择两只搭子") }
+    status?.let { Text(it, fontSize = 12.sp, color = MutedInk) }
+}
+
+@Composable
+private fun CustomAnimalEditor(initial: CustomAnimal?, onSave: (CustomAnimal) -> Unit) {
+    var species by remember { mutableStateOf(initial?.species ?: "") }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var nameEn by remember { mutableStateOf(initial?.nameEn ?: "") }
+    var personality by remember { mutableStateOf(initial?.personality ?: "") }
+    var identity by remember { mutableStateOf(initial?.identity ?: "") }
+    var traits by remember { mutableStateOf(initial?.traits ?: "") }
+    var props by remember { mutableStateOf(initial?.props ?: "") }
+    var appearance by remember { mutableStateOf(initial?.appearance ?: "") }
+    var emoji by remember { mutableStateOf(initial?.emoji ?: "") }
+    var region by remember { mutableStateOf(initial?.region ?: "晴芽原野") }
+
+    OutlinedTextField(value = species, onValueChange = { species = it }, label = { Text("物种 *（如：云朵鲸 / 会发光的狐狸）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名字 *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = nameEn, onValueChange = { nameEn = it }, label = { Text("英文名（选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = personality, onValueChange = { personality = it }, label = { Text("性格定位（选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = identity, onValueChange = { identity = it }, label = { Text("职业 / 社会身份（选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = traits, onValueChange = { traits = it }, label = { Text("习性 / 世界观（选填）") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+    OutlinedTextField(value = props, onValueChange = { props = it }, label = { Text("随身道具与服饰（选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = appearance, onValueChange = { appearance = it }, label = { Text("外形与动作画面（选填）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = emoji, onValueChange = { emoji = it }, label = { Text(" Emoji（选填，如 🦊）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(value = region, onValueChange = { region = it }, label = { Text("归属地区：晴芽原野 / 松果森林 / 泡泡水湾 / 星眠山谷") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    Spacer(Modifier.height(8.dp))
+    Button(
+        onClick = { onSave(CustomAnimal(species.trim(), name.trim(), nameEn.trim().ifBlank { null }, personality.trim().ifBlank { null }, identity.trim().ifBlank { null }, traits.trim().ifBlank { null }, props.trim().ifBlank { null }, appearance.trim().ifBlank { null }, emoji.trim().ifBlank { null }, region = region.trim().ifBlank { null })) },
+        enabled = species.isNotBlank() && name.isNotBlank()
+    ) { Text("保存设定") }
 }
 
 @Composable

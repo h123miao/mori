@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr, model_validator
 
 Role = Literal["physical", "psychological"]
 Mode = Literal["physical", "psychological", "group", "watch"]
@@ -97,6 +97,75 @@ class Report(BaseModel):
     has_journal_data: bool = False
 
 
+class AnimalOption(BaseModel):
+    id: str
+    emoji: str
+    species: str
+    name_cn: str
+    name_en: str
+    personality: str
+    region: str
+    region_key: str
+    region_function: str
+    region_effect: str
+    preferred_role: Role
+    color: Optional[str] = None
+    identity: Optional[str] = None
+    traits: Optional[str] = None
+    props: Optional[str] = None
+    appearance: Optional[str] = None
+    custom: bool = False
+
+
+class CustomAnimalIn(BaseModel):
+    """用户自由创建的角色：物种与名字必填，其余是可选的基础设定。"""
+
+    species: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=40)
+    name_en: Optional[str] = Field(default=None, max_length=40)
+    personality: Optional[str] = Field(default=None, max_length=80)
+    identity: Optional[str] = Field(default=None, max_length=80)
+    traits: Optional[str] = Field(default=None, max_length=400)
+    world_view: Optional[str] = Field(default=None, max_length=400)
+    props: Optional[str] = Field(default=None, max_length=300)
+    appearance: Optional[str] = Field(default=None, max_length=300)
+    emoji: Optional[str] = Field(default=None, max_length=8)
+    color: Optional[str] = Field(default=None, max_length=20)
+    region: Optional[str] = Field(default=None, max_length=20)
+    preferred_role: Optional[Role] = None
+
+
+class AnimalChoice(BaseModel):
+    """单个搭子的选择：预设用 animal_id，自定义用 custom 对象（二选一）。"""
+
+    animal_id: Optional[str] = Field(default=None, max_length=32)
+    custom: Optional[CustomAnimalIn] = None
+
+
+class AnimalSelectIn(BaseModel):
+    # 兼容旧客户端：直接传两位预设编号。
+    physical_animal: Optional[str] = Field(default=None, max_length=32)
+    psychological_animal: Optional[str] = Field(default=None, max_length=32)
+    # 新客户端：结构化选择，支持预设 + 自定义并存。
+    physical: Optional[AnimalChoice] = None
+    psychological: Optional[AnimalChoice] = None
+
+    @model_validator(mode="after")
+    def _ensure_choice(self) -> "AnimalSelectIn":
+        for role in ("physical", "psychological"):
+            legacy = getattr(self, f"{role}_animal")
+            structured = getattr(self, role)
+            if not legacy and not (structured and (structured.animal_id or structured.custom)):
+                raise ValueError(f"{role} requires animal_id or custom")
+        return self
+
+
+class AnimalSelectOut(BaseModel):
+    physical: dict[str, Any]
+    psychological: dict[str, Any]
+    born_on: str
+
+
 class Companion(BaseModel):
     role: Role
     name: str
@@ -105,6 +174,20 @@ class Companion(BaseModel):
     book_status: Literal["empty", "ready"]
     can_edit: bool
     model_status: str
+    animal_id: Optional[str] = None
+    animal_emoji: Optional[str] = None
+    animal_en: Optional[str] = None
+    animal_species: Optional[str] = None
+    animal_personality: Optional[str] = None
+    island_region: Optional[str] = None
+    island_region_key: Optional[str] = None
+    island_region_function: Optional[str] = None
+    animal_color: Optional[str] = None
+    animal_identity: Optional[str] = None
+    animal_traits: Optional[str] = None
+    animal_props: Optional[str] = None
+    animal_appearance: Optional[str] = None
+    animal_custom: bool = False
 
 
 class BookChapter(BaseModel):
@@ -573,6 +656,36 @@ class BookJobOut(BaseModel):
     notice: Optional[str] = None
 
 
+class LifeDiaryIn(BaseModel):
+    day: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class LifeDiaryOut(BaseModel):
+    role: Role
+    day: str
+    born_on: str
+    day_index: int
+    life_day: int
+    display_age: int
+    title: str
+    summary: str
+    text: str
+    source: Literal["model", "template"]
+    mode_used: Literal["live", "mock"]
+    diary_id: str
+    message_id: str
+    animal_id: Optional[str] = None
+    animal_name_cn: Optional[str] = None
+    animal_name_en: Optional[str] = None
+    animal_species: Optional[str] = None
+    animal_color: Optional[str] = None
+    animal_identity: Optional[str] = None
+    island_region: Optional[str] = None
+    island_effect: Optional[str] = None
+    animal_custom: bool = False
+    notice: Optional[str] = None
+
+
 class CompanionOut(BaseModel):
     """GET /v1/companions 单条（在 Companion 基础上补充安卓需要的进度字段）。"""
 
@@ -586,6 +699,22 @@ class CompanionOut(BaseModel):
     book_progress: int = 0
     book_updated_at: Optional[str] = None
     book_max_age: int = 0
+    animal_id: Optional[str] = None
+    animal_emoji: Optional[str] = None
+    animal_en: Optional[str] = None
+    animal_species: Optional[str] = None
+    animal_personality: Optional[str] = None
+    island_region: Optional[str] = None
+    island_region_key: Optional[str] = None
+    island_region_function: Optional[str] = None
+    animal_color: Optional[str] = None
+    animal_identity: Optional[str] = None
+    animal_traits: Optional[str] = None
+    animal_props: Optional[str] = None
+    animal_appearance: Optional[str] = None
+    animal_custom: bool = False
+    born_on: Optional[str] = None
+    life_day: int = 1
 
 
 class MealAnalyzeIn(BaseModel):

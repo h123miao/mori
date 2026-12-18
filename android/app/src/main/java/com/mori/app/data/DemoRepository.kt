@@ -74,6 +74,39 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         Companion("physical", "阿衡", 21, listOf("运动", "饮食", "睡眠")),
         Companion("psychological", "小栖", 20, listOf("倾听", "阅读", "学习"))
     )
+
+    private fun demoAnimal(
+        id: String, emoji: String, species: String, cn: String, en: String,
+        personality: String, region: String, key: String, function: String,
+        preferred: String
+    ): AnimalOption {
+        val effect = when (region) {
+            "晴芽原野" -> "完成运动目标，晴芽原野长出新的花朵"
+            "松果森林" -> "记录心情，松果森林长出新的蘑菇"
+            "泡泡水湾" -> "完成喝水任务，泡泡水湾出现新的荷花"
+            else -> "完成睡眠目标，星眠山谷点亮新的星星"
+        }
+        return AnimalOption(id, emoji, species, cn, en, personality, region, key, function, effect, preferred)
+    }
+
+    private val demoAnimals = listOf(
+        demoAnimal("01", "🦊", "狐狸", "橘跳", "Jumpy", "永远精力充沛的开心果", "晴芽原野", "sunny", "运动与活力", "physical"),
+        demoAnimal("02", "🐰", "垂耳兔", "芽芽", "Yaya", "温柔浪漫的幻想家", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("03", "🐈‍⬛", "黑猫", "墨叽", "Moki", "傲娇又爱吐槽", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("04", "🐶", "金毛", "布丁", "Pudding", "热情黏人的小太阳", "晴芽原野", "sunny", "运动与活力", "physical"),
+        demoAnimal("05", "🐻", "棕熊", "栗宝", "Kuri", "憨厚可靠的老好人", "松果森林", "pine", "情绪与治愈", "physical"),
+        demoAnimal("06", "🐊", "鳄鱼", "牙牙", "Fang", "嘴硬心软的拽哥", "晴芽原野", "sunny", "运动与活力", "physical"),
+        demoAnimal("07", "🦈", "鲨鱼", "阿浪", "Wave", "阳光可靠的大块头", "泡泡水湾", "bubble", "娱乐与解压", "psychological"),
+        demoAnimal("08", "🐧", "企鹅", "冰啵", "Bobo", "乐天派小迷糊", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
+        demoAnimal("09", "🐑", "绵羊", "云朵", "Fluffy", "随时随地都想睡觉", "星眠山谷", "starry", "睡眠与陪伴", "psychological"),
+        demoAnimal("10", "🐹", "仓鼠", "囤囤", "Tutu", "满脑子都是吃的", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
+        demoAnimal("11", "🦝", "浣熊", "偷乐", "Loki", "鬼点子超多的捣蛋鬼", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
+        demoAnimal("12", "🦆", "鸭子", "嘎嘎", "Gaga", "话多自信的焦点人物", "晴芽原野", "sunny", "运动与活力", "physical"),
+        demoAnimal("13", "🦌", "小鹿", "斑斑", "Dapple", "优雅内敛的森系文青", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("14", "🦦", "水獭", "石崽", "Pebble", "珍惜每一份小幸福", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
+        demoAnimal("15", "🐸", "青蛙", "呱吉", "Gaji", "随遇而安的快乐哲学家", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("16", "🐺", "灰狼", "阿凛", "Rin", "外冷内热的守护者", "晴芽原野", "sunny", "运动与活力", "physical")
+    )
     private var _wearable = WearableState(
         apiAvailable = false,
         permissionGranted = store?.wearablePermissionValue == "granted",
@@ -231,6 +264,44 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         // 只返回本桶消息——这是修复 P0 的关键一行
         val anchor = if (mode in listOf("physical", "psychological") && isDiaryFarewell(userText)) "m-$k-$seq" else null
         return ServiceResult.Ok(bucket.filter { !it.deleted }.toList(), journalAnchorId = anchor)
+    }
+
+    override suspend fun writeLifeDiary(accountId: String, mode: String): ServiceResult.Ok<List<Message>> {
+        val k = key(accountId, mode)
+        if (mode !in listOf("physical", "psychological")) {
+            return ServiceResult.Ok(conversations.getOrPut(k) { mutableListOf() }.toList())
+        }
+        val bucket = conversations.getOrPut(k) { mutableListOf() }
+        val dayIndex = maxOf(0, bucket.count { it.topicId?.startsWith("life-diary-") == true } - 1)
+        val lifeDay = dayIndex + 1
+        val now = Clock.nowTime()
+        val companion = _companions.first { it.role == mode }
+        val displayName = companion.animalEn?.let { "${companion.name}（$it）" } ?: companion.name
+        val species = companion.animalSpecies ?: if (mode == "physical") "狐狸" else "猫头鹰"
+        val region = companion.islandRegion ?: "晴芽原野"
+        val themes = when (region) {
+            "松果森林" -> listOf("带着一页旧笔记走进林间", "把没说出口的话写成蘑菇信", "被误以为不合群")
+            "泡泡水湾" -> listOf("沿着荷叶渡口数水泡", "把午后的烦躁放进泡泡里", "被笑话总在找吃的")
+            "星眠山谷" -> listOf("在月亮坡点亮第一盏灯", "把今天的担心折进星纸", "被以为只会睡觉")
+            else -> listOf("搭上清晨的第一班风车班车", "在花田小径认错路", "被误会成只会逞强的家伙")
+        }
+        val theme = themes[dayIndex % themes.size]
+        bucket.add(Message(
+            id = "life-$k-$lifeDay-${System.currentTimeMillis()}",
+            speaker = mode,
+            text = "【第 $lifeDay 天日记 · 森屿岛 $region · $displayName · 角色虚构】"
+                + "今天${companion.name}以${species}的身份在${region}"
+                + "记下一件小事：${theme}。傍晚想起从家乡出发时的心情，"
+                + "四区保持原样，也没有谁被责怪；决定明天继续从小处往前走。",
+            createdAt = now,
+            topicId = "life-diary-$mode-demo-$lifeDay",
+            conversationKey = k
+        ))
+        // 对话框档案卡上的「第 N 天」跟随当天日记前进
+        val ci = _companions.indexOfFirst { it.role == mode }
+        if (ci >= 0) _companions[ci] = _companions[ci].copy(lifeDay = lifeDay)
+        persistConversations()
+        return ServiceResult.Ok(bucket.filter { !it.deleted }.toList(), "演示森屿岛日记已写入对话框")
     }
 
     override suspend fun setWatchPaused(accountId: String, paused: Boolean): ServiceResult<Boolean> {
@@ -417,6 +488,72 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
     }
 
     override suspend fun getCompanions(): ServiceResult.Ok<List<Companion>> = ServiceResult.Ok(_companions.toList())
+
+    override suspend fun listAnimals(): ServiceResult.Ok<List<AnimalOption>> = ServiceResult.Ok(demoAnimals)
+
+    override suspend fun selectAnimals(
+        physicalId: String,
+        psychologicalId: String
+    ): ServiceResult<Pair<Companion, Companion>> {
+        val p = demoAnimals.firstOrNull { it.id == physicalId }
+            ?: return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "生活搭子动物不存在")
+        val s = demoAnimals.firstOrNull { it.id == psychologicalId }
+            ?: return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "心理搭子动物不存在")
+        if (p.id == s.id) {
+            return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "两只搭子必须选择不同的动物")
+        }
+        _companions[0] = _companions[0].copy(
+            name = p.nameCn, age = 1, animalId = p.id, animalEmoji = p.emoji,
+            animalEn = p.nameEn, animalSpecies = p.species, animalPersonality = p.personality,
+            islandRegion = p.region, islandRegionKey = p.regionKey,
+            islandRegionFunction = p.regionFunction, lifeDay = 1
+        )
+        _companions[1] = _companions[1].copy(
+            name = s.nameCn, age = 1, animalId = s.id, animalEmoji = s.emoji,
+            animalEn = s.nameEn, animalSpecies = s.species, animalPersonality = s.personality,
+            islandRegion = s.region, islandRegionKey = s.regionKey,
+            islandRegionFunction = s.regionFunction, lifeDay = 1
+        )
+        return ServiceResult.Ok(_companions[0] to _companions[1], "已从生成日开始成长：${p.nameCn} / ${s.nameCn}")
+    }
+
+    override suspend fun selectCompanions(
+        physical: String?, psychological: String?,
+        physicalCustom: CustomAnimal?, psychologicalCustom: CustomAnimal?
+    ): ServiceResult<Pair<Companion, Companion>> {
+        fun apply(index: Int, presetId: String?, custom: CustomAnimal?): Boolean {
+            if (custom != null) {
+                val region = custom.region ?: "晴芽原野"
+                val key = when (region) {
+                    "松果森林" -> "pine"; "泡泡水湾" -> "bubble"; "星眠山谷" -> "starry"; else -> "sunny"
+                }
+                val function = when (region) {
+                    "松果森林" -> "情绪与治愈"; "泡泡水湾" -> "娱乐与解压"; "星眠山谷" -> "睡眠与陪伴"; else -> "运动与活力"
+                }
+                _companions[index] = _companions[index].copy(
+                    name = custom.name, age = 1, animalId = "C-${custom.species}",
+                    animalEmoji = custom.emoji ?: "✦", animalEn = custom.nameEn ?: "",
+                    animalSpecies = custom.species, animalPersonality = custom.personality ?: "正在认识自己的新伙伴",
+                    animalIdentity = custom.identity, animalTraits = custom.traits,
+                    animalProps = custom.props, animalAppearance = custom.appearance,
+                    islandRegion = region, islandRegionKey = key, islandRegionFunction = function,
+                    animalCustom = true, lifeDay = 1
+                )
+                return true
+            }
+            val preset = demoAnimals.firstOrNull { it.id == presetId } ?: return false
+            _companions[index] = _companions[index].copy(
+                name = preset.nameCn, age = 1, animalId = preset.id, animalEmoji = preset.emoji,
+                animalEn = preset.nameEn, animalSpecies = preset.species, animalPersonality = preset.personality,
+                islandRegion = preset.region, islandRegionKey = preset.regionKey,
+                islandRegionFunction = preset.regionFunction, animalCustom = false, lifeDay = 1
+            )
+            return true
+        }
+        if (!apply(0, physical, physicalCustom)) return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "生活搭子不存在")
+        if (!apply(1, psychological, psychologicalCustom)) return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "心理搭子不存在")
+        return ServiceResult.Ok(_companions[0] to _companions[1], "两只搭子已确认，今天开始成长")
+    }
 
     /** 第 08 轮：保存角色卡（离线替身），年龄用于人生书生成。 */
     override suspend fun updateCompanion(role: String, name: String, age: Int, keywords: List<String>): ServiceResult.Ok<Companion> {

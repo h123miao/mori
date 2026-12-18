@@ -16,7 +16,7 @@ Delivery fix (round 1):
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -337,6 +337,48 @@ class DiarySuggestion(BaseModel):
     role: Optional[Role] = None
     title: str = Field(min_length=1, max_length=150)
     body: str = Field(min_length=1, max_length=6000)
+
+
+class LifeDiaryItem(BaseModel):
+    """Previous fictional day used only as continuity context."""
+
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    title: str = Field(default="", max_length=150)
+    summary: str = Field(default="", max_length=500)
+    text: str = Field(default="", max_length=6000)
+
+
+class LifeDiaryRequest(BaseModel):
+    """Generate one fictional diary for a companion's Nth day of existence."""
+
+    role: Role
+    role_label: str = Field(default="搭子", max_length=20)
+    name: str = Field(min_length=1, max_length=40)
+    age: int = Field(ge=1, le=120)
+    keywords: list[str] = Field(default_factory=list, max_length=12)
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    day_index: int = Field(ge=0, le=36500)
+    previous_diaries: list[LifeDiaryItem] = Field(default_factory=list, max_length=7)
+    animal: Optional[dict[str, Any]] = None
+    island_signals: dict[str, Any] = Field(default_factory=dict)
+    provider_config: Optional[ProviderConfig] = None
+
+    @field_validator("keywords")
+    @classmethod
+    def _trim_life_keywords(cls, values: list[str]) -> list[str]:
+        return [v.strip() for v in values if v and v.strip()][:12]
+
+
+class LifeDiaryResponse(BaseModel):
+    role: Role
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    day_index: int = Field(ge=0)
+    title: str = Field(min_length=1, max_length=150)
+    summary: str = Field(min_length=1, max_length=500)
+    text: str = Field(min_length=1, max_length=6000)
+    source: Literal["model", "template"] = "model"
+    mode_used: Literal["live", "mock"] = "mock"
+    model_used: Optional[str] = None
 
 
 class GoalSuggestion(BaseModel):

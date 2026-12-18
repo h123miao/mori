@@ -16,6 +16,7 @@ interface MoriRepository {
     suspend fun sendTurn(accountId: String, mode: String, text: String?, topic: String?,
                          image: ChatImage? = null, shareSummary: Boolean = false,
                          shareWearable: Boolean = false): ServiceResult<List<Message>>
+    suspend fun writeLifeDiary(accountId: String, mode: String): ServiceResult<List<Message>>
     suspend fun setWatchPaused(accountId: String, paused: Boolean): ServiceResult<Boolean>
     suspend fun isWatchPaused(accountId: String): Boolean
     suspend fun setWatchTopic(accountId: String, topic: String)
@@ -32,6 +33,21 @@ interface MoriRepository {
     suspend fun getTopics(): ServiceResult<List<Topic>>
     suspend fun toggleTopicInterest(id: String): ServiceResult<List<Topic>>
     suspend fun getCompanions(): ServiceResult<List<Companion>>
+    suspend fun listAnimals(): ServiceResult<List<AnimalOption>>
+    suspend fun selectAnimals(physicalId: String, psychologicalId: String): ServiceResult<Pair<Companion, Companion>>
+
+    /**
+     * 预设 + 自定义混搭选择：任一角色可传 Android 端的预设 id（字符串 "preset:<id>"）
+     * 或 CustomAnimal 自定义角色。未实现旧数据源返回明确错误。
+     */
+    suspend fun selectCompanions(
+        physical: String?,
+        psychological: String?,
+        physicalCustom: CustomAnimal?,
+        psychologicalCustom: CustomAnimal?
+    ): ServiceResult<Pair<Companion, Companion>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持自定义角色选择")
+
     suspend fun generateBook(role: String, maxAge: Int): ServiceResult<Companion>
     suspend fun getMilestones(): ServiceResult<List<Milestone>>
 

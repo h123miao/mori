@@ -232,6 +232,230 @@ def timeline_summary(role: Role, age: int, name: str, keywords: list[str]) -> st
     return chapter_seed(role, age, name, keywords)["summary"]
 
 
+# ---------------------------------------------------------------------------
+# Animal-city life diary — original fictional coming-of-age setting
+# ---------------------------------------------------------------------------
+# We borrow only the universal growth motif: a small animal leaves home for a
+# busy city, is misjudged, learns to cooperate, and grows from being helped
+# into helping newcomers. City, species, places and events are original.
+ANIMAL_CITY = "青榕城"
+
+ANIMAL_CITY_WORLDS: dict[Role, dict[str, Any]] = {
+    Role.physical: {
+        "species": "岩羊",
+        "home": "山脊小镇",
+        "habitat": "风塔坡道",
+        "landmarks": ("风塔坡道", "苔石台阶", "河湾早市", "北桥步道", "旧车站天台"),
+        "themes": (
+            "搭上进城的第一班车",
+            "在风塔坡道迷路",
+            "被当成只会冲的莽撞家伙",
+            "替迷路的送货员带一段路",
+            "雨季里补好旧路标",
+            "在河湾早市学会放慢脚步",
+            "把休息日写进训练表",
+            "和不同蹄类的伙伴合作搬货",
+            "在跨族群议事会上开口",
+            "给后来的小山羊留下路线图",
+        ),
+    },
+    Role.psychological: {
+        "species": "夜枭",
+        "home": "旧书镇",
+        "habitat": "夜读阁",
+        "landmarks": ("夜读阁", "梧桐巷", "纸灯码头", "桥洞旧书摊", "月台长椅"),
+        "themes": (
+            "带着一箱旧信进城",
+            "在梧桐巷听错了别人的话",
+            "被误以为不爱说话",
+            "给陌生的夜行动物读一封感谢信",
+            "在纸灯码头整理旧照片",
+            "学会把大问题拆成小问题",
+            "和室友在深夜长谈",
+            "在议事会替安静的动物发言",
+            "重访桥洞下的旧书摊",
+            "把日记整理成给后辈的信",
+        ),
+    },
+}
+
+# 森屿岛：四个地区按动物习性与时间分工，中心是 16 只动物聚会的森愿树。
+ISLAND_NAME = "森屿岛"
+TREE_NAME = "森愿树"
+TREE_RULE = "持续使用，森愿树逐渐长大；某天没完成任务，植物也不会枯萎，动物不会责怪用户。"
+ISLAND_REGIONS: dict[str, dict[str, Any]] = {
+    "晴芽原野": {
+        "key": "sunny",
+        "time": "清晨",
+        "function": "运动与活力",
+        "elements": "太阳、风车",
+        "landmarks": ("风车坡", "花田小径", "晨光站台"),
+        "plant": "花朵",
+        "signal": "exercise_done",
+        "themes": ("搭上清晨的第一班风车班车", "在花田小径认错路", "被误会成只会逞强的家伙",
+                   "替晚到的伙伴留下一朵花", "把训练节奏写进风车告示板"),
+    },
+    "松果森林": {
+        "key": "pine",
+        "time": "午后",
+        "function": "情绪与治愈",
+        "elements": "树木、蘑菇",
+        "landmarks": ("蘑菇环径", "松果小屋", "树影长椅"),
+        "plant": "蘑菇",
+        "signal": "mood_recorded",
+        "themes": ("带着一页旧笔记走进林间", "把没说出口的话写成蘑菇信", "被误以为不合群",
+                   "为安静的伙伴留一张长椅", "学会把大问题拆成小问题"),
+    },
+    "泡泡水湾": {
+        "key": "bubble",
+        "time": "傍晚",
+        "function": "娱乐与解压",
+        "elements": "湖泊、荷叶",
+        "landmarks": ("荷叶渡口", "浅水木桥", "泡泡亭"),
+        "plant": "荷花",
+        "signal": "water_done",
+        "themes": ("沿着荷叶渡口数水泡", "把午后的烦躁放进泡泡里", "被笑话总在找吃的",
+                   "给迷路的小家伙指一条浅水路", "把一小份快乐分给同伴"),
+    },
+    "星眠山谷": {
+        "key": "starry",
+        "time": "深夜",
+        "function": "睡眠与陪伴",
+        "elements": "月亮、星星",
+        "landmarks": ("月亮坡", "星粒观测台", "晚安灯串"),
+        "plant": "星星",
+        "signal": "sleep_done",
+        "themes": ("在月亮坡点亮第一盏灯", "把今天的担心折进星纸", "被以为只会睡觉",
+                   "陪晚归的伙伴走完灯串", "把晚安留给自己也留给别人"),
+    },
+}
+
+
+def animal_arc(day_index: int) -> str:
+    """Neutral day anchor only — no fixed growth-stage template.
+
+    The story arc is decided by the model from the character basics and the
+    previous diaries. We only tell it how many days have passed so continuity
+    is possible; we deliberately do NOT inject a preset stage such as
+    "arrival / first week / misunderstanding / ...".
+    """
+    return f"第 {day_index + 1} 天，按天自然成长（具体情节由模型自由创作）"
+
+
+def animal_city_seed(
+    role: Role,
+    name: str,
+    day_index: int,
+    age: int,
+    keywords: list[str],
+    animal: dict[str, Any] | None = None,
+    island_signals: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble the *static character basics* for one diary day.
+
+    This function no longer picks a daily theme, landmark or growth stage from a
+    fixed pool. Those are exactly the "template" patterns we removed: the model
+    is free to decide what happened today from the character basics + previous
+    diaries. What stays is only stable, non-prescriptive material:
+
+    - identity / personality / traits / props / appearance / species / color
+      (the character card the user chose or created)
+    - the island region and the plant-change line derived from real signals
+    - a neutral day anchor for continuity
+
+    Keys kept for backwards compatibility: city, region, theme, landmark, arc,
+    keyword, change_line, title, summary, text_seed.
+    """
+    world = ANIMAL_CITY_WORLDS[role]
+    animal = animal or {}
+    signals = island_signals or {}
+    selected = bool(animal.get("id"))
+    custom = bool(animal.get("custom"))
+
+    region_name = str(animal.get("region") or "晴芽原野")
+    region = ISLAND_REGIONS.get(region_name, ISLAND_REGIONS["晴芽原野"])
+    city = ISLAND_NAME if (selected or custom) else ANIMAL_CITY
+    species = str(animal.get("species") or world["species"])
+    personality = str(animal.get("personality") or "正在学习照顾自己的小动物")
+    identity = str(animal.get("identity") or "")
+    traits = str(animal.get("traits") or "")
+    props = str(animal.get("props") or "")
+    appearance = str(animal.get("appearance") or "")
+    color = str(animal.get("color") or "")
+    home = region_name if (selected or custom) else str(world["home"])
+    habitat = region_name if (selected or custom) else str(world["habitat"])
+
+    kw_list = role_keywords(role, keywords)
+    # No daily template: theme/landmark/keyword are intentionally left generic.
+    # The model chooses today's actual event, place and focus on its own.
+    theme = "今天发生的一件小事（由模型自由创作）"
+    landmark = "岛上任一符合设定的地点（由模型自由创作）"
+    keyword = "、".join(kw_list) if kw_list else ""
+    arc = animal_arc(day_index)
+
+    changes = [
+        f"{rname}有了新的{rinfo['plant']}"
+        for rname, rinfo in ISLAND_REGIONS.items()
+        if signals.get(rinfo["signal"])
+    ]
+    change_line = (
+        "；".join(changes) + "。森愿树也安静地长了一点点。"
+        if changes else "四区保持原样，没有植物枯萎，也没有谁被责怪。"
+    )
+
+    basics_bits = [f"物种{species}", f"性格「{personality}」"]
+    if identity:
+        basics_bits.append(f"身份{identity}")
+    if traits:
+        basics_bits.append(f"习性{traits}")
+    if props:
+        basics_bits.append(f"随身物{props}")
+    if appearance:
+        basics_bits.append(f"外形{appearance}")
+    if color:
+        basics_bits.append(f"主色调{color}")
+    basics = "；".join(basics_bits)
+
+    fallback_title = f"第 {day_index + 1} 天的一件小事"
+    fallback_summary = (
+        f"第 {day_index + 1} 天，{name}在{city}{region_name}记下了一件小事："
+        f"围绕自己的日常写下一个小小的决定。"
+    )
+    fallback_text = (
+        f"这是{name}来到{city}后的第 {day_index + 1} 天。作为{species}，"
+        f"他/她带着「{personality}」的性子在{region_name}写下日记。"
+        f"今天遇到一件普通的小事，他/她把它认真记下来，也给明天留了一个很小的打算。"
+        f"{change_line}内容纯属虚构，不对应真实人物、影视角色或用户记录。"
+    )
+    return {
+        "city": city,
+        "region": region_name,
+        "personality": personality,
+        "identity": identity,
+        "traits": traits,
+        "props": props,
+        "appearance": appearance,
+        "color": color,
+        "species": species,
+        "home": home,
+        "habitat": habitat,
+        "landmark": landmark,
+        "arc": arc,
+        "theme": theme,
+        "keyword": keyword,
+        "change_line": change_line,
+        "signals": signals,
+        "basics": basics,
+        "title": fallback_title,
+        "summary": fallback_summary,
+        "text_seed": fallback_text,
+        "age": age,
+        "name": name,
+        "selected": selected,
+        "custom": custom,
+    }
+
+
 def system_prompt(role: Role, persona_name: str, persona_age: int, keywords: list[str]) -> str:
     """Fixed system rules. User content NEVER enters this prompt.
 

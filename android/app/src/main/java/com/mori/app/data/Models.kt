@@ -1,5 +1,7 @@
 package com.mori.app.data
 
+import org.json.JSONObject
+
 /**
  * 与提示词「三份任务共用的接口约定」对齐的数据结构（snake_case 字段在 Kotlin 中用 camelCase 表达）。
  * 第一轮修复：消息加入 conversationKey（account_id + mode）用于会话隔离。
@@ -109,8 +111,72 @@ data class Companion(
     val bookChapters: List<BookChapter> = emptyList(),
     val bookMaxAge: Int = 0,
     val bookProgress: Int = 0,          // 人生书生成进度 0-100，对齐 GET /v1/companions/{role}/book
-    val bookUpdatedAt: String? = null
+    val bookUpdatedAt: String? = null,
+    val animalId: String? = null,
+    val animalEmoji: String? = null,
+    val animalEn: String? = null,
+    val animalSpecies: String? = null,
+    val animalPersonality: String? = null,
+    val islandRegion: String? = null,
+    val islandRegionKey: String? = null,
+    val islandRegionFunction: String? = null,
+    val bornOn: String? = null,
+    val lifeDay: Int = 1,
+    val animalColor: String? = null,
+    val animalIdentity: String? = null,
+    val animalTraits: String? = null,
+    val animalProps: String? = null,
+    val animalAppearance: String? = null,
+    val animalCustom: Boolean = false
 )
+
+data class AnimalOption(
+    val id: String,
+    val emoji: String,
+    val species: String,
+    val nameCn: String,
+    val nameEn: String,
+    val personality: String,
+    val region: String,
+    val regionKey: String,
+    val regionFunction: String,
+    val regionEffect: String,
+    val preferredRole: String,
+    val color: String? = null,
+    val identity: String? = null,
+    val traits: String? = null,
+    val props: String? = null,
+    val appearance: String? = null,
+    val custom: Boolean = false
+)
+
+/** 用户自由创建的角色：物种与名字必填，其余是可选基础设定。 */
+data class CustomAnimal(
+    val species: String,
+    val name: String,
+    val nameEn: String? = null,
+    val personality: String? = null,
+    val identity: String? = null,
+    val traits: String? = null,
+    val props: String? = null,
+    val appearance: String? = null,
+    val emoji: String? = null,
+    val color: String? = null,
+    val region: String? = null
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("species", species)
+        .put("name", name)
+        .apply { nameEn?.takeIf { it.isNotBlank() }?.let { put("name_en", it) } }
+        .apply { personality?.takeIf { it.isNotBlank() }?.let { put("personality", it) } }
+        .apply { identity?.takeIf { it.isNotBlank() }?.let { put("identity", it) } }
+        .apply { traits?.takeIf { it.isNotBlank() }?.let { put("traits", it) } }
+        .apply { props?.takeIf { it.isNotBlank() }?.let { put("props", it) } }
+        .apply { appearance?.takeIf { it.isNotBlank() }?.let { put("appearance", it) } }
+        .apply { emoji?.takeIf { it.isNotBlank() }?.let { put("emoji", it) } }
+        .apply { color?.takeIf { it.isNotBlank() }?.let { put("color", it) } }
+        .apply { region?.takeIf { it.isNotBlank() }?.let { put("region", it) } }
+}
 
 data class BookChapter(val age: Int, val title: String, val summary: String)
 

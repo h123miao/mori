@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mori.app.data.Companion
 import com.mori.app.data.Message
 import com.mori.app.data.MoriRepository
 import com.mori.app.data.PhotoDraft
@@ -117,12 +118,23 @@ fun ChatScreen(
     var journalAnchor by remember(accountId, mode) { mutableStateOf<String?>(null) }
     var generatingJournal by remember { mutableStateOf(false) }
     var journalError by remember { mutableStateOf<String?>(null) }
+    var writingLifeDiary by remember { mutableStateOf(false) }
+    // 当前私聊对象的动物档案：对话框标题、气泡名字和顶部档案卡都从这里取
+    var companion by remember(accountId, mode) { mutableStateOf<Companion?>(null) }
     val listState = rememberLazyListState()
 
     val isPrivate = mode == "physical" || mode == "psychological"
     val title = when (mode) {
-        "physical" -> "生理私聊 · 阿衡"
-        "psychological" -> "心理私聊 · 小栖"
+        "physical", "psychological" -> {
+            val c = companion
+            val roleLabel = if (mode == "physical") "生活搭子" else "心理搭子"
+            if (c == null) roleLabel + " · " + (if (mode == "physical") "阿衡" else "小栖")
+            else {
+                val emoji = c.animalEmoji?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
+                val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                "$roleLabel · $emoji${c.name}$en"
+            }
+        }
         "group" -> "三人群聊"
         else -> "看搭子聊天"
     }
@@ -172,6 +184,12 @@ fun ChatScreen(
             is ServiceResult.Ok -> { messages = r.data; error = null }
             is ServiceResult.Err -> error = "会话加载失败：${r.message}"
         }
+        if (isPrivate) {
+            when (val c = repo.getCompanions()) {
+                is ServiceResult.Ok -> companion = c.data.firstOrNull { it.role == mode }
+                is ServiceResult.Err -> Unit  // 档案读取失败不挡住对话，标题走兜底名
+            }
+        }
         loading = false
     }
 
@@ -205,6 +223,28 @@ fun ChatScreen(
         }
         sending = false
         return result is ServiceResult.Ok
+    }
+
+    suspend fun writeLifeDiary() {
+        if (!isPrivate || writingLifeDiary) return
+        writingLifeDiary = true
+        onStatus("正在写今天的森屿岛日记…")
+        when (val r = repo.writeLifeDiary(accountId, mode)) {
+            is ServiceResult.Ok -> {
+                messages = r.data
+                error = null
+                when (val c = repo.getCompanions()) {
+                    is ServiceResult.Ok -> companion = c.data.firstOrNull { it.role == mode }
+                    is ServiceResult.Err -> Unit
+                }
+                onStatus(r.notice ?: "森屿岛日记已写入对话框")
+            }
+            is ServiceResult.Err -> {
+                error = "森屿岛日记生成失败：${r.message}"
+                onStatus(error!!)
+            }
+        }
+        writingLifeDiary = false
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -443,7 +483,8 @@ fun ChatScreen(
                         CircularProgressIndicator(Modifier.size(22.dp), color = DeepGreen, strokeWidth = 2.dp)
                     }
                 }
-                items(messages) { msg -> MessageBubble(msg) }
+                if (isPrivate) item { CompanionAnimalCard(companion, mode) }
+                items(messages) { msg -> MessageBubble(msg, companion) }
                 if (sending) item {
                     Text("发送中…", fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 6.dp))
                 }
@@ -507,6 +548,13 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
+                androidx.compose.material3.FilterChip(
+                    selected = false,
+                    onClick = { scope.launch { writeLifeDiary() } },
+                    enabled = !sending && !writingLifeDiary,
+                    label = { Text(if (writingLifeDiary) "正在写日记…" else "写今日森屿岛日记") },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
                 VoiceAndInputBar(
                     input = input,
                     onInputChange = { input = it },
@@ -641,13 +689,18 @@ private fun WatchControls(repo: MoriRepository, accountId: String, onStatus: (St
 }
 
 @Composable
-private fun MessageBubble(msg: Message) {
+private fun MessageBubble(msg: Message, companion: Companion? = null) {
     val isUser = msg.speaker == "user"
     val bubbleColor = when (msg.speaker) { "user" -> DeepGreen; "physical" -> PaleGreen; else -> PaleOrange }
     val textColor = if (isUser) Color.White else Ink
+    val speaker = if (isUser) "我" else companion?.takeIf { it.role == msg.speaker }?.let { c ->
+        val emoji = c.animalEmoji?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
+        val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        "$emoji${c.name}$en"
+    } ?: if (msg.speaker == "physical") "阿衡" else "小栖"
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
         Column {
-            Text(if (isUser) "我" else if (msg.speaker == "physical") "阿衡" else "小栖",
+            Text(speaker,
                 fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 4.dp, bottom = 3.dp))
             Box(Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(14.dp))
                 .background(bubbleColor).padding(12.dp)) {
@@ -655,6 +708,49 @@ private fun MessageBubble(msg: Message) {
             }
             // 私聊不提供转发入口；只有旁观摘要走独立授权
         }
+    }
+}
+
+/**
+ * 对话框顶部的动物档案卡：把「选择两只动物 + 森屿岛四区」的结果直接摆在对话里。
+ * 未选择动物时给出明确入口提示；选择后展示物种、性格、地区、生长日和当前年龄。
+ */
+@Composable
+private fun CompanionAnimalCard(companion: Companion?, mode: String) {
+    val roleLabel = if (mode == "physical") "生活搭子" else "心理搭子"
+    val c = companion ?: return
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(14.dp)) {
+        if (c.animalId == null) {
+            Text("$roleLabel · ${c.name}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Spacer(Modifier.height(4.dp))
+            Text("还没有选择森屿岛动物搭子。到「我的 → 选择你的动物搭子 · 森屿岛」选两只后，这里会显示动物身份、所在地区和按天长大的日记。",
+                fontSize = 11.sp, color = MutedInk)
+            return@Column
+        }
+        val emoji = c.animalEmoji?.takeIf { it.isNotBlank() } ?: "🐾"
+        val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(emoji, fontSize = 24.sp)
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("$roleLabel · ${c.name}$en", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                val trait = listOfNotNull(
+                    c.animalSpecies?.takeIf { it.isNotBlank() },
+                    c.animalPersonality?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (trait.isNotBlank()) Text(trait, fontSize = 11.sp, color = MutedInk)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        val region = c.islandRegion?.takeIf { it.isNotBlank() } ?: "森屿岛"
+        val fn = c.islandRegionFunction?.takeIf { it.isNotBlank() } ?: "陪伴"
+        Text("森屿岛 $region · $fn", fontSize = 12.sp, color = DeepGreen)
+        Spacer(Modifier.height(4.dp))
+        val born = c.bornOn?.takeIf { it.isNotBlank() }?.let { "自 $it 起" } ?: "自选择日起"
+        Text("第 ${c.lifeDay} 天 · ${c.age} 岁 · $born按天长大", fontSize = 11.sp, color = MutedInk)
+        Spacer(Modifier.height(4.dp))
+        Text("点下方「写今日森屿岛日记」，当天的小事会写进这个对话框。", fontSize = 11.sp, color = MintText)
     }
 }
 

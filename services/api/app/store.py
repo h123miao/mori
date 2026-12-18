@@ -95,6 +95,16 @@ CREATE TABLE IF NOT EXISTS companions (
     provider_id TEXT NOT NULL DEFAULT 'mock',
     model_name TEXT NOT NULL DEFAULT '',
     model_status TEXT NOT NULL DEFAULT 'mock',
+    born_on TEXT,
+    animal_id TEXT,
+    animal_emoji TEXT,
+    animal_en TEXT,
+    animal_species TEXT,
+    animal_personality TEXT,
+    island_region TEXT,
+    island_region_key TEXT,
+    island_region_function TEXT,
+    animal_json TEXT,
     PRIMARY KEY (user_id, role)
 );
 
@@ -147,6 +157,28 @@ CREATE TABLE IF NOT EXISTS diaries (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_diaries_user_kind_day ON diaries(user_id, kind, day);
+
+-- 搭子从生成那天开始长大：每天一条虚构人生日记，按 user+role+day 幂等。
+CREATE TABLE IF NOT EXISTS life_diaries (
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    day TEXT NOT NULL,
+    born_on TEXT NOT NULL,
+    day_index INTEGER NOT NULL,
+    life_day INTEGER NOT NULL,
+    display_age INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    summary_source TEXT NOT NULL,
+    mode_used TEXT NOT NULL,
+    model_version TEXT,
+    diary_id TEXT,
+    message_id TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, role, day)
+);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
@@ -475,6 +507,24 @@ def init_db() -> None:
         }
         if "is_example" not in diary_columns:
             conn.execute("ALTER TABLE diaries ADD COLUMN is_example INTEGER NOT NULL DEFAULT 0")
+        companion_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(companions)")
+        }
+        if "born_on" not in companion_columns:
+            conn.execute("ALTER TABLE companions ADD COLUMN born_on TEXT")
+        for column, ddl in (
+            ("animal_id", "TEXT"),
+            ("animal_emoji", "TEXT"),
+            ("animal_en", "TEXT"),
+            ("animal_species", "TEXT"),
+            ("animal_personality", "TEXT"),
+            ("island_region", "TEXT"),
+            ("island_region_key", "TEXT"),
+            ("island_region_function", "TEXT"),
+            ("animal_json", "TEXT"),
+        ):
+            if column not in companion_columns:
+                conn.execute(f"ALTER TABLE companions ADD COLUMN {column} {ddl}")
         book_columns = {row["name"] for row in conn.execute("PRAGMA table_info(companion_books)")}
         for column, ddl in (
             ("status", "TEXT NOT NULL DEFAULT 'ready'"),
@@ -541,11 +591,13 @@ def create_user(display_name: str, timezone_name: str) -> dict[str, Any]:
             "VALUES (?,?,?,?,0,?)",
             (user_id, token, display_name, timezone_name, created),
         )
+        born_on = clock.local_date(timezone_name).isoformat()
         for role in ("physical", "psychological"):
             name = "阿衡" if role == "physical" else "小栖"
             conn.execute(
-                "INSERT INTO companions (user_id,role,name,age,keywords) VALUES (?,?,?,?, '[]')",
-                (user_id, role, name, 24 if role == "physical" else 25),
+                "INSERT INTO companions (user_id,role,name,age,keywords,born_on) "
+                "VALUES (?,?,?,?, '[]', ?)",
+                (user_id, role, name, 24 if role == "physical" else 25, born_on),
             )
         conn.execute(
             "INSERT INTO room (user_id,physical_outfit,psychological_outfit) VALUES (?,?,?)",
@@ -669,7 +721,33 @@ def _companion(row: dict[str, Any]) -> dict[str, Any]:
         if row.get("model_status") == "mock":
             row["model_status"] = "not_tested"
     row.pop("model_name", None)
+    # 完整角色基础素材（含自定义角色的世界观/职业/道具/外形）以 JSON 落地，
+    # 读取时展开为扁平字段，供契约与安卓端显示；缺列/缺值时保持旧行为。
+    raw_json = row.get("animal_json")
+    if raw_json:
+        try:
+            animal = json.loads(raw_json)
+            if isinstance(animal, dict):
+                row["animal_custom"] = bool(animal.get("custom"))
+                row["custom"] = bool(animal.get("custom"))
+                for key in ("color", "identity", "traits", "props", "appearance"):
+                    if animal.get(key):
+                        row[f"animal_{key}"] = animal[key]
+        except (ValueError, TypeError):
+            pass
     return row
+
+
+def companion_animal(companion: dict[str, Any]) -> dict[str, Any] | None:
+    """从搭子记录还原完整角色字典（含自定义角色的世界观/职业/道具/外形）。"""
+    raw = companion.get("animal_json")
+    if not raw:
+        return None
+    try:
+        animal = json.loads(raw)
+        return animal if isinstance(animal, dict) else None
+    except (ValueError, TypeError):
+        return None
 
 
 def update_companion(user_id: str, role: str, name: str, age: int, keywords: list[str]) -> dict[str, Any] | None:
@@ -679,6 +757,40 @@ def update_companion(user_id: str, role: str, name: str, age: int, keywords: lis
             (name, age, json.dumps(keywords, ensure_ascii=False), user_id, role),
         )
     return get_companion(user_id, role)
+
+
+def select_animals(
+    user_id: str,
+    physical: dict[str, Any],
+    psychological: dict[str, Any],
+    day: str,
+) -> dict[str, Any]:
+    """Bind two chosen animals to the two companions and restart their growth day."""
+    with db() as conn:
+        for role, animal in (("physical", physical), ("psychological", psychological)):
+            conn.execute(
+                "UPDATE companions SET name=?, age=1, keywords='[]', born_on=?, "
+                "animal_id=?, animal_emoji=?, animal_en=?, animal_species=?, "
+                "animal_personality=?, island_region=?, island_region_key=?, "
+                "island_region_function=?, animal_json=? WHERE user_id=? AND role=?",
+                (
+                    animal["name_cn"], day, animal["id"], animal.get("emoji", ""),
+                    animal.get("name_en", ""), animal["species"], animal["personality"],
+                    animal["region"], animal["region_key"], animal["region_function"],
+                    json.dumps(animal, ensure_ascii=False),
+                    user_id, role,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM request_log WHERE user_id=? AND request_id LIKE ?",
+                (user_id, f"life-diary-{role}-%"),
+            )
+            conn.execute("DELETE FROM life_diaries WHERE user_id=? AND role=?", (user_id, role))
+    bump_version(user_id)
+    return {
+        "physical": get_companion(user_id, "physical"),
+        "psychological": get_companion(user_id, "psychological"),
+    }
 
 
 def update_model_config(user_id: str, role: str, provider_id: str, model: str, api_key: str | None) -> dict[str, Any]:
@@ -812,6 +924,105 @@ def get_book(user_id: str, role: str) -> dict[str, Any]:
         "model_version": row["model_version"],
         "provider": row["provider"],
         "verified_date": row["verified_date"],
+    }
+
+
+# ---------- 搭子成长日记：生成日锚点 + 按天幂等 ----------
+
+def life_day_info(user_id: str, role: str, day: str | None = None) -> dict[str, Any]:
+    """Return growth metadata anchored to the companion's creation date."""
+    target = date.fromisoformat(day or clock.local_date("Asia/Shanghai").isoformat())
+    with db() as conn:
+        row = conn.execute(
+            "SELECT born_on, age FROM companions WHERE user_id=? AND role=?", (user_id, role)
+        ).fetchone()
+        born_raw = row["born_on"] if row else None
+        age = int(row["age"]) if row else 18
+        if not born_raw:
+            earliest = conn.execute(
+                "SELECT MIN(day) AS day FROM diaries "
+                "WHERE user_id=? AND kind='ai' AND (role=? OR role IS NULL)",
+                (user_id, role),
+            ).fetchone()
+            born_raw = (earliest["day"] if earliest and earliest["day"] else target.isoformat())
+    born = date.fromisoformat(born_raw)
+    day_index = max(0, (target - born).days)
+    return {
+        "day": target.isoformat(),
+        "born_on": born.isoformat(),
+        "day_index": day_index,
+        "life_day": day_index + 1,
+        "display_age": age + day_index // 365,
+    }
+
+
+def get_life_diary(user_id: str, role: str, day: str) -> dict[str, Any] | None:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM life_diaries WHERE user_id=? AND role=? AND day=?",
+            (user_id, role, day),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def recent_life_diaries(user_id: str, role: str, before_day: str, limit: int = 7) -> list[dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT day,title,summary,text FROM life_diaries "
+            "WHERE user_id=? AND role=? AND day<? ORDER BY day DESC LIMIT ?",
+            (user_id, role, before_day, limit),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
+def upsert_life_diary(
+    user_id: str,
+    role: str,
+    info: dict[str, Any],
+    result: dict[str, Any],
+    *,
+    diary_id: str,
+    message_id: str,
+) -> dict[str, Any]:
+    created = now_iso()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO life_diaries "
+            "(user_id,role,day,born_on,day_index,life_day,display_age,title,summary,text,source,"
+            "summary_source,mode_used,model_version,diary_id,message_id,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id,role,day) DO UPDATE SET "
+            "born_on=excluded.born_on, day_index=excluded.day_index, life_day=excluded.life_day, "
+            "display_age=excluded.display_age, title=excluded.title, summary=excluded.summary, "
+            "text=excluded.text, source=excluded.source, summary_source=excluded.summary_source, "
+            "mode_used=excluded.mode_used, model_version=excluded.model_version, "
+            "diary_id=excluded.diary_id, message_id=excluded.message_id",
+            (
+                user_id, role, info["day"], info["born_on"], info["day_index"],
+                info["life_day"], info["display_age"], result["title"], result["summary"],
+                result["text"], result.get("source", "template"), result.get("source", "template"),
+                result.get("mode_used", "mock"), result.get("model_used"), diary_id, message_id, created,
+            ),
+        )
+    return get_life_diary(user_id, role, info["day"])  # type: ignore[return-value]
+
+
+def island_signals(user_id: str, day: str) -> dict[str, Any]:
+    """Safe aggregated signals for 森屿岛; never includes task titles or diary text."""
+    rows = tasks_in_window(user_id, day, day)
+    done = [r for r in rows if r.get("status") == "completed"]
+    titles = " ".join(str(r.get("title") or "") for r in done)
+
+    def has(*words: str) -> bool:
+        return any(word in titles for word in words)
+
+    mood_rows = list_diaries(user_id, kind="psychological", origin="user")
+    return {
+        "day": day,
+        "exercise_done": has("运动", "跑步", "晨跑", "慢跑", "散步", "步行", "训练", "步数", "健身"),
+        "water_done": has("喝水", "饮水"),
+        "sleep_done": has("睡眠", "睡觉", "早睡", "作息"),
+        "mood_recorded": any(str(r.get("day")) == day for r in mood_rows),
     }
 
 

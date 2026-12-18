@@ -343,6 +343,22 @@ class ApiRepository(
         }
     }
 
+    override suspend fun writeLifeDiary(accountId: String, mode: String): ServiceResult<List<Message>> {
+        val k = "$accountId|$mode"
+        return when (val r = request("POST", "/v1/companions/$mode/life-diary", "{}")) {
+            is HttpOutcome.Body -> {
+                val notice = try { JSONObject(r.text).str("notice") } catch (_: Exception) { null }
+                // 服务端已把日记写进会话，清掉本地缓存后重新拉取，保证对话框立即出现。
+                cache.messages.remove(k)
+                when (val chat = getChat(accountId, mode)) {
+                    is ServiceResult.Ok -> ServiceResult.Ok(chat.data, notice ?: chat.notice, chat.journalAnchorId)
+                    else -> chat
+                }
+            }
+            is HttpOutcome.Failure -> ServiceResult.Err(r.kind, r.message)
+        }
+    }
+
     /** 乐观更新：只写当前会话桶，失败时由调用方回滚 */
     fun cacheAppend(accountId: String, mode: String, message: Message) {
         val k = "$accountId|$mode"
@@ -440,6 +456,51 @@ class ApiRepository(
             val arr = json.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { i -> parseCompanion(arr.getJSONObject(i)) }
         }
+
+    override suspend fun listAnimals(): ServiceResult<List<AnimalOption>> =
+        serviceGet("/v1/animals") { json ->
+            val arr = json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i -> parseAnimal(arr.getJSONObject(i)) }
+        }
+
+    override suspend fun selectAnimals(
+        physicalId: String,
+        psychologicalId: String
+    ): ServiceResult<Pair<Companion, Companion>> {
+        val body = JSONObject()
+            .put("physical_animal", physicalId)
+            .put("psychological_animal", psychologicalId)
+            .toString()
+        return servicePost("/v1/companions/animals/select", body) { json ->
+            parseCompanion(json.getJSONObject("physical")) to
+                parseCompanion(json.getJSONObject("psychological"))
+        }
+    }
+
+    override suspend fun selectCompanions(
+        physical: String?,
+        psychological: String?,
+        physicalCustom: CustomAnimal?,
+        psychologicalCustom: CustomAnimal?
+    ): ServiceResult<Pair<Companion, Companion>> {
+        fun choice(presetId: String?, custom: CustomAnimal?): JSONObject {
+            val obj = JSONObject()
+            if (custom != null) {
+                obj.put("custom", custom.toJson())
+            } else {
+                obj.put("animal_id", presetId ?: "")
+            }
+            return obj
+        }
+        val body = JSONObject()
+            .put("physical", choice(physical, physicalCustom))
+            .put("psychological", choice(psychological, psychologicalCustom))
+            .toString()
+        return servicePost("/v1/companions/animals/select", body) { json ->
+            parseCompanion(json.getJSONObject("physical")) to
+                parseCompanion(json.getJSONObject("psychological"))
+        }
+    }
 
     override suspend fun generateBook(role: String, maxAge: Int): ServiceResult<Companion> {
         val body = JSONObject().put("max_age", maxAge).toString()
@@ -975,9 +1036,27 @@ class ApiRepository(
             },
             o.optInt("max_age"),
             o.optInt("book_progress", 0),
-            o.str("book_updated_at")
+            o.str("book_updated_at"),
+            o.str("animal_id"), o.str("animal_emoji"), o.str("animal_en"),
+            o.str("animal_species"), o.str("animal_personality"),
+            o.str("island_region"), o.str("island_region_key"),
+            o.str("island_region_function"),
+            o.str("born_on"), o.optInt("life_day", 1),
+            o.str("animal_color"), o.str("animal_identity"), o.str("animal_traits"),
+            o.str("animal_props"), o.str("animal_appearance"),
+            o.optBoolean("animal_custom", false)
         )
     }
+
+    private fun parseAnimal(o: JSONObject): AnimalOption = AnimalOption(
+        o.optString("id"), o.optString("emoji"), o.optString("species"),
+        o.optString("name_cn"), o.optString("name_en"), o.optString("personality"),
+        o.optString("region"), o.optString("region_key"),
+        o.optString("region_function"), o.optString("region_effect"),
+        o.optString("preferred_role", "physical"),
+        o.str("color"), o.str("identity"), o.str("traits"), o.str("props"), o.str("appearance"),
+        o.optBoolean("custom", false)
+    )
 
     private fun parseDiary(o: JSONObject) = DiaryEntry(
         o.optString("id"), o.optString("kind"), o.optString("origin"),

@@ -333,6 +333,79 @@ def _mock_book_state(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 离线兜底：按用户所选动物与森屿岛四区生成，保持与模型端同样的成长逻辑。
+_ISLAND_THEMES: dict[str, tuple[str, ...]] = {
+    "晴芽原野": ("搭上清晨的第一班风车班车", "在花田小径认错路", "被误会成只会逞强的家伙",
+                 "替晚到的伙伴留下一朵花", "把训练节奏写进风车告示板"),
+    "松果森林": ("带着一页旧笔记走进林间", "把没说出口的话写成蘑菇信", "被误以为不合群",
+                 "为安静的伙伴留一张长椅", "学会把大问题拆成小问题"),
+    "泡泡水湾": ("沿着荷叶渡口数水泡", "把午后的烦躁放进泡泡里", "被笑话总在找吃的",
+                 "给迷路的小家伙指一条浅水路", "把一小份快乐分给同伴"),
+    "星眠山谷": ("在月亮坡点亮第一盏灯", "把今天的担心折进星纸", "被以为只会睡觉",
+                 "陪晚归的伙伴走完灯串", "把晚安留给自己也留给别人"),
+}
+_ISLAND_PLANTS = (
+    ("exercise_done", "晴芽原野", "花朵"),
+    ("mood_recorded", "松果森林", "蘑菇"),
+    ("water_done", "泡泡水湾", "荷花"),
+    ("sleep_done", "星眠山谷", "星星"),
+)
+
+
+def _island_change_line(signals: dict[str, Any]) -> str:
+    changed = [f"{region}长出了新的{plant}" for key, region, plant in _ISLAND_PLANTS if signals.get(key)]
+    if not changed:
+        return "今天四区保持原样，没有植物枯萎，也没有谁被责怪。"
+    return "；".join(changed) + "。森愿树也安静地长了一点点。"
+
+
+def mock_life_diary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic offline stand-in; clearly marked as template, never as live model text."""
+    day_index = max(0, int(payload.get("day_index", 0)))
+    life_day = day_index + 1
+    role = payload.get("role", "physical")
+    animal = payload.get("animal") or {}
+    name = str(animal.get("name_cn") or payload.get("name") or "搭子")
+    species = str(animal.get("species") or ("狐狸" if role == "physical" else "猫头鹰"))
+    region = str(animal.get("region") or "晴芽原野")
+    personality = str(animal.get("personality") or "正在学习照顾自己的小动物")
+    # No fixed daily theme: the offline stand-in stays neutral and non-dramatic.
+    signals = payload.get("island_signals") or {}
+    change_line = _island_change_line(signals)
+    title = f"第 {life_day} 天的一件小事"
+    return {
+        "role": role,
+        "day": payload.get("day", ""),
+        "day_index": day_index,
+        "title": title,
+        "summary": f"第 {life_day} 天，{name}在森屿岛{region}记下了一件小事。",
+        "text": (
+            f"这是{name}在森屿岛的第 {life_day} 天。作为{species}，他/她带着「{personality}」"
+            f"的性子在{region}写下日记。今天遇到一件普通的小事，他/她认真记下来。"
+            f"{change_line}傍晚他/她给明天留了一个很小的打算。"
+            "内容属于原创虚构成长线，不对应真实人物、影视角色或用户记录。"
+        ),
+        "source": "template",
+        "mode_used": "mock",
+        "model_used": None,
+    }
+
+
+def life_diary(payload: dict[str, Any]) -> dict[str, Any]:
+    if not _url():
+        return mock_life_diary(payload)
+    try:
+        response = _post("/internal/v1/life-diary", payload)
+        response.raise_for_status()
+        data = response.json()
+        data.setdefault("mode_used", "live")
+        return data
+    except Exception as exc:
+        result = mock_life_diary(payload)
+        result["notice"] = f"上游模型服务不可用，成长日记使用本地模板（{type(exc).__name__}）。"
+        return result
+
+
 def book_start(payload: dict[str, Any]) -> dict[str, Any]:
     if not _url():
         return _mock_book_state(payload)

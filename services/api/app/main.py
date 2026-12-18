@@ -30,6 +30,7 @@ from . import (
     COMPANION_SERVICE_VERSION,
     ROUND,
     __version__,
+    animals,
     clock,
     companion_client,
     context as ctx,
@@ -319,13 +320,60 @@ def list_companions(user: dict[str, Any] = Depends(current_user)) -> dict[str, A
     for companion in store.list_companions(user["user_id"]):
         role = companion["role"]
         job = store.get_book_job(user["user_id"], role)
+        info = store.life_day_info(user["user_id"], role)
         items.append({
             **companion,
+            "born_on": info["born_on"],
+            "life_day": info["life_day"],
             "book_progress": store.book_job_progress(user["user_id"], role),
             "book_updated_at": (job or {}).get("updated_at"),
             "book_max_age": (job or {}).get("max_age", 0),
         })
     return {"items": items}
+
+
+@app.get("/v1/animals")
+def list_animals(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """森屿岛 16 只动物与四区成长规则。"""
+    return animals.catalog()
+
+
+@app.post("/v1/companions/animals/select", response_model=C.AnimalSelectOut)
+def select_animals(
+    payload: C.AnimalSelectIn,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    """选择两只搭子：一只生活搭子、一只心理搭子；预设与自定义可混搭。
+
+    预设用 animal_id 引用目录；自定义用 custom 对象自由填写物种、名字、性格与世界观。
+    两只必须不同（按解析后的 id 判定），同一天开始各自成长。
+    """
+    def resolve(role: str) -> dict[str, Any] | None:
+        structured = getattr(payload, role)
+        if structured and structured.custom:
+            data = structured.custom.model_dump()
+            data["preferred_role"] = role
+            try:
+                return animals.make_custom_animal(data)
+            except ValueError as exc:
+                fail(400, "invalid_custom_animal", str(exc))
+        animal_id = (
+            structured.animal_id if structured and structured.animal_id
+            else getattr(payload, f"{role}_animal")
+        )
+        return animals.animal_by_id(animal_id)
+
+    physical = resolve("physical")
+    psychological = resolve("psychological")
+    if not physical or not psychological:
+        fail(400, "invalid_animal", "动物编号不存在或自定义角色信息不完整")
+    if physical["id"] == psychological["id"]:
+        fail(400, "duplicate_animal", "两只搭子必须选择不同的动物")
+    day = _today_of(user)
+    result = store.select_animals(user["user_id"], physical, psychological, day)
+    for role in ("physical", "psychological"):
+        result[role] = {**result[role], "born_on": day, "life_day": 1}
+    return {**result, "born_on": day}
 
 
 @app.put("/v1/companions/{role}", response_model=C.Companion)
@@ -606,6 +654,120 @@ def chat_turn(
         "context_diagnostic": ctx.diagnostic(),
     }
     store.save_turn_response(user_id, payload.request_id, mode, response)
+    return response
+
+
+@app.post("/v1/companions/{role}/life-diary", response_model=C.LifeDiaryOut)
+def create_life_diary(
+    role: str,
+    payload: C.LifeDiaryIn,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    """Generate today's fictional diary and show it in the companion chat dialog.
+
+    The companion's generation day is the day-zero anchor. Same-day calls are
+    idempotent via request_log, so the dialog never duplicates a diary.
+    """
+    role = check_role(role)
+    user_id = user["user_id"]
+    day = payload.day or _today_of(user)
+    info = store.life_day_info(user_id, role, day)
+    request_id = f"life-diary-{role}-{day}"
+    cached = store.get_turn_response(user_id, request_id)
+    if cached:
+        return cached
+
+    companion = store.get_companion(user_id, role)
+    if not companion:
+        fail(404, "companion_not_found", "搭子不存在")
+    # 优先使用落库的完整角色 JSON（自定义角色含世界观/职业/道具/外形），
+    # 旧数据或预设则回退到目录查询，保证历史账号平滑迁移。
+    animal = store.companion_animal(companion) or animals.animal_by_id(companion.get("animal_id"))
+    signals = store.island_signals(user_id, info["day"])
+    configs = store.provider_configs(user_id)
+    config = configs.get(role) or {"provider_id": "mock", "model": "mock"}
+    model_payload = {
+        "role": role,
+        "role_label": "生活搭子" if role == "physical" else "心理搭子",
+        "name": companion["name"],
+        "age": companion["age"],
+        "keywords": companion["keywords"],
+        "day": info["day"],
+        "day_index": info["day_index"],
+        "previous_diaries": store.recent_life_diaries(user_id, role, info["day"]),
+        "animal": animal,
+        "island_signals": signals,
+        "provider_config": config,
+    }
+    result = companion_client.life_diary(model_payload)
+    title = str(result.get("title") or "一件小事")[:150]
+    summary = str(result.get("summary") or "")[:500] or f"第 {info['life_day']} 天，{companion['name']}记下了一件小事。"
+    text = str(result.get("text") or "")[:6000]
+    if not text:
+        fail(503, "life_diary_unavailable", "成长日记暂不可用，请稍后重试")
+
+    animal_cn = (animal or {}).get("name_cn") or companion["name"]
+    animal_en = (animal or {}).get("name_en") or ""
+    region = (animal or {}).get("region") or animals.ISLAND_NAME
+    region_effect = (animal or {}).get("region_effect") or animals.TREE_RULE
+    display_name = f"{animal_cn}（{animal_en}）" if animal_en else animal_cn
+
+    diary = store.create_diary(
+        user_id=user_id,
+        kind="ai",
+        origin="ai",
+        role=role,
+        title=f"第 {info['life_day']} 天 · 森屿岛 {region} · {display_name} · {title}",
+        body=text,
+        day=info["day"],
+        status="confirmed",
+        readonly=True,
+        use_in_chat=False,
+    )
+    dialog_text = (
+        f"【第 {info['life_day']} 天日记 · 森屿岛 {region} · {display_name} · {info['display_age']} 岁】"
+        f"{title}\n{text}"
+    )
+    messages = store.add_messages(user_id, role, [{
+        "speaker": role,
+        "text": dialog_text,
+        "mood": "neutral",
+        "topic_id": f"life-diary-{role}-{info['day']}",
+    }])
+    stored = store.upsert_life_diary(
+        user_id,
+        role,
+        info,
+        {**result, "title": title, "summary": summary, "text": text},
+        diary_id=diary["id"],
+        message_id=messages[0]["id"],
+    )
+    response = {
+        "role": role,
+        "day": info["day"],
+        "born_on": info["born_on"],
+        "day_index": info["day_index"],
+        "life_day": info["life_day"],
+        "display_age": info["display_age"],
+        "title": title,
+        "summary": summary,
+        "text": text,
+        "source": stored["source"],
+        "mode_used": stored["mode_used"],
+        "diary_id": diary["id"],
+        "message_id": messages[0]["id"],
+        "animal_id": (animal or {}).get("id"),
+        "animal_name_cn": animal_cn,
+        "animal_name_en": animal_en or None,
+        "animal_species": (animal or {}).get("species"),
+        "animal_color": (animal or {}).get("color"),
+        "animal_identity": (animal or {}).get("identity"),
+        "animal_custom": bool((animal or {}).get("custom")),
+        "island_region": region,
+        "island_effect": region_effect,
+        "notice": result.get("notice"),
+    }
+    store.save_turn_response(user_id, request_id, role, response)
     return response
 
 
