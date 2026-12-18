@@ -18,6 +18,7 @@ METRIC_LABELS = {
     "sleep_quality_label": "睡眠质量",
     "steps": "步数",
     "activity_minutes": "活动时长",
+    "heart_rate": "心率",
     "resting_hr_bpm": "静息心率",
     "spo2_percent": "血氧饱和度",
     "stress_index": "压力指数",
@@ -242,6 +243,7 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
         sections.append(_section(
             "heart_oxygen", "心率与血氧",
             [
+                _row("平均心率", _avg(grouped.get("heart_rate", [])), "bpm", "wearable"),
                 _row("平均静息心率", _avg(grouped.get("resting_hr_bpm", [])), "bpm", "wearable"),
                 _row("平均血氧饱和度", _avg(grouped.get("spo2_percent", [])), "%", "wearable"),
             ],

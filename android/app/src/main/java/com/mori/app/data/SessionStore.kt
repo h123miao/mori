@@ -19,6 +19,10 @@ import android.content.SharedPreferences
  * - 退出认证 / token 失效：只清 API 命名空间 + API 内存缓存，Demo 进度不受影响。
  */
 class SessionStore(context: Context) : DemoPersistence {
+    override var pairJson: String?
+        get() = prefs.getString("demo.pair", null)
+        set(value) = prefs.edit().putString("demo.pair", value).apply()
+
     private val prefs: SharedPreferences = context.getSharedPreferences("mori_session_v2", Context.MODE_PRIVATE)
 
     // ---- 展示名（两源共用，仅用于问候语） ----
@@ -116,7 +120,7 @@ class SessionStore(context: Context) : DemoPersistence {
     fun clearDemoProgress() {
         prefs.edit()
             .remove("demo.onboarding_complete").remove("demo.onboarding_skipped")
-            .remove("demo.first_chapter").remove("demo.conversations").remove("demo.tasks").remove("demo.journal")
+            .remove("demo.pair").remove("demo.first_chapter").remove("demo.conversations").remove("demo.tasks").remove("demo.journal")
             .apply()
     }
 

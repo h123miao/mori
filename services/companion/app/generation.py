@@ -536,7 +536,7 @@ def _build_physical_payload(
     fiction = DiarySuggestion(
         kind=DiaryKind.ai,
         role=Role.physical,
-        title="阿衡的虚构世界日记（草稿）",
+        title=f"{persona.name}的虚构世界日记（草稿）",
         body=fictional_diary(Role.physical, persona.name, persona.age, persona.keywords),
     ).model_dump()
     return {
@@ -594,7 +594,7 @@ def _build_psychological_payload(
     fiction = DiarySuggestion(
         kind=DiaryKind.ai,
         role=Role.psychological,
-        title="小栖的虚构世界日记（草稿）",
+        title=f"{persona.name}的虚构世界日记（草稿）",
         body=fictional_diary(Role.psychological, persona.name, persona.age, persona.keywords),
     ).model_dump()
     return {
@@ -1131,7 +1131,7 @@ def generate_life_diary(request: LifeDiaryRequest) -> LifeDiaryResponse:
         f"身份={request.role_label}，设定年龄={request.age}，"
         f"第{day_no}天（day_index={request.day_index}），日期={request.day}\n"
         f"角色关键词：{world['keyword']}\n"
-        f"岛屿信号：{request.island_signals or '{}'}\n"
+        f"请把已有的 island_visits 当作当天的虚构经历，保持时间和地点一致。岛屿信号：{request.island_signals or '{}'}\n"
         f"前几天记录：\n{previous}\n"
         "请自主决定今天的主题、地点与事件，写一篇连续的日记。"
         "JSON 字段：title（不超过 40 字）、summary（不超过 120 字）、text（日记正文）。"

@@ -57,7 +57,7 @@ class JournalEntry(JournalEdit):
     role: ROLE
     day: date
     companion_message: str
-    mode_used: Literal["live", "mock"]
+    mode_used: Literal["live", "mock", "manual"]
 
 
 class JournalGenerate(BaseModel):
@@ -208,6 +208,35 @@ def generate(payload: JournalGenerate, user=Depends(current_user)):
         # 手账正文进入心理报告：保存后必须让该账户的报告缓存失效。
         store.bump_version(user_id, conn)
         return _entry(_find_generated(conn, user_id, payload))
+
+
+class ManualEntry(JournalEdit):
+    day: date
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9-]{1,64}$")
+
+
+@router.post("/entries", response_model=JournalEntry)
+def create_entry(payload: ManualEntry, user=Depends(current_user)):
+    uid = user["user_id"]
+    if not (payload.summary or payload.feelings or payload.todos):
+        fail(400, "empty_journal", "写下感受、摘要或一项待办再保存吧")
+    categories = _categories(uid)
+    if any(t.category_id not in categories for t in payload.todos):
+        fail(400, "invalid_journal_category", "请使用当前账户已有的任务分类")
+    if len({t.id for t in payload.todos}) != len(payload.todos):
+        fail(400, "duplicate_journal_todo", "同一手账内的待办编号不能重复")
+    with store.db() as conn:
+        anchor = "manual-" + payload.request_id
+        inserted = conn.execute(
+            "INSERT INTO journal_entries(id,user_id,day,role,anchor_id,summary,feelings,todos_json,companion_message,mode_used) "
+            "VALUES(?,?,?,'psychological',?,?,?,?, '', 'manual') ON CONFLICT(user_id,role,anchor_id) DO NOTHING",
+            (store.new_id("journal"), uid, payload.day.isoformat(), anchor, payload.summary, payload.feelings,
+             json.dumps([t.model_dump() for t in payload.todos], ensure_ascii=False)))
+        if inserted.rowcount:
+            store.bump_version(uid, conn)
+        return _entry(conn.execute(
+            "SELECT * FROM journal_entries WHERE user_id=? AND role='psychological' AND anchor_id=?",
+            (uid, anchor)).fetchone())
 
 
 @router.patch("/entries/{entry_id}", response_model=JournalEntry)

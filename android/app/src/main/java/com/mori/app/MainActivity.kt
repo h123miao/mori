@@ -20,7 +20,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Cottage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -56,7 +56,8 @@ import com.mori.app.ui.screens.HomeScreen
 import com.mori.app.ui.screens.OnboardingScreen
 import com.mori.app.ui.screens.ProfileScreen
 import com.mori.app.ui.screens.ReportScreen
-import com.mori.app.ui.screens.RoomScreen
+import com.mori.app.ui.screens.IslandScreen
+import com.mori.app.ui.screens.ChoosePair
 import com.mori.app.ui.screens.SessionErrorScreen
 import com.mori.app.ui.screens.SessionLoadingScreen
 import com.mori.app.ui.theme.Cream
@@ -261,7 +262,25 @@ private fun MoriApp(container: AppContainer) {
                 }
             }
 
-            if (chatMode != null) {
+            var selected by remember(repo,accountId) { mutableStateOf<Boolean?>(null) }
+            var retry by remember(repo) { mutableIntStateOf(0) }
+            var error by remember(repo) { mutableStateOf<String?>(null) }
+            LaunchedEffect(repo,accountId,retry) {
+                error=null
+                when(val res=repo.getCompanions()){
+                    is ServiceResult.Ok -> selected=res.data.count { !it.animalId.isNullOrBlank() }==2
+                    is ServiceResult.Err -> error=res.message
+                }
+            }
+            if(error!=null){
+                SessionErrorScreen("搭子信息暂不可用",error.orEmpty(),false,{retry++},{start { container.signOutApi() }},{start { container.switchDataSource(DataSource.DEMO) }})
+            } else if(selected==null){
+                SessionLoadingScreen("准备登岛…",null){}
+            } else if(selected==false){
+                ChoosePair(repo) { selected=true }
+            } else if (chatMode=="watch") {
+                IslandScreen(repo,accountId,true,{chatMode=null},{chatMode=it},{chatMode=null; tab=1})
+            } else if (chatMode != null) {
                 ChatScreen(
                     repo = repo,
                     accountId = accountId,
@@ -288,7 +307,7 @@ private fun MoriApp(container: AppContainer) {
                     NavItem("首页", Icons.Default.Home),
                     NavItem("探索", Icons.Default.Explore),
                     NavItem("日记", Icons.Default.Book),
-                    NavItem("小家", Icons.Default.ShoppingCart),
+                    NavItem("小家", Icons.Default.Cottage),
                     NavItem("我的", Icons.Default.Person)
                 )
                 Scaffold(
@@ -318,12 +337,13 @@ private fun MoriApp(container: AppContainer) {
                                 accountId = accountId,
                                 displayName = state.name,
                                 onOpenChat = { chatMode = it },
+                                openIsland = { tab = 3 },
                                 onConfirmTask = { confirmTask(it) },
                                 dataSource = source
                             )
                             1 -> ExploreScreen(repo)
-                            2 -> DiaryScreen(repo, journalDay, onDayChange = { journalDay = it }, onOpenChat = { chatMode = it })
-                            3 -> RoomScreen(repo, accountId)
+                            2 -> DiaryScreen("$source-$accountId",repo, journalDay, onDayChange = { journalDay = it }, onOpenChat = { chatMode = it })
+                            3 -> IslandScreen(repo, accountId, false, {tab=0}, {chatMode=it}, {tab=1})
                             4 -> ProfileScreen(
                                 accountName = state.name,
                                 onOpenReport = { period, scope -> reportPeriod = period; reportScope = scope },

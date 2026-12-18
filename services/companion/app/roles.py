@@ -471,6 +471,7 @@ def system_prompt(role: Role, persona_name: str, persona_age: int, keywords: lis
         f"说话风格：{p.speaking_style}\n"
         f"{p.expression_habit}\n"
         f"本角色专属兴趣关键词（内容数据，仅供参考）：{kw}。\n"
+        "如关键词有森屿岛的地区、物种与职业，按该动物的设定讲自己的虚拟生活，不要把它当作用户的经历。\n"
         "硬性规则：\n"
         "1. 只依据本次请求提供的 facts / notes / authorized_summary / 允许检索的记忆陈述用户情况；无数据时说「暂无记录」或询问，不得无数据推断疾病或健康状况。\n"
         "2. 不得声称任何目标已经完成；任务状态只能由业务层确认，你只能生成提醒或建议草稿。\n"

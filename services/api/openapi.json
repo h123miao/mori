@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "MORI business API",
-    "version": "1.5.0"
+    "version": "1.8.0"
   },
   "paths": {
     "/v1/journal/calendar/{month}": {
@@ -249,6 +249,65 @@
         }
       }
     },
+    "/v1/journal/entries": {
+      "post": {
+        "tags": [
+          "journal"
+        ],
+        "summary": "Create Entry",
+        "operationId": "create_entry_v1_journal_entries_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualEntry"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalEntry"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/journal/entries/{entry_id}": {
       "patch": {
         "tags": [
@@ -435,6 +494,66 @@
                 "schema": {
                   "$ref": "#/components/schemas/PlanFromTodoOut"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/island": {
+      "get": {
+        "summary": "Snapshot",
+        "operationId": "snapshot_v1_island_get",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Date"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -724,6 +843,111 @@
                 "schema": {
                   "type": "object",
                   "title": "Response List Companions V1 Companions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/animals": {
+      "get": {
+        "summary": "List Animals",
+        "description": "森屿岛 16 只动物与四区成长规则。",
+        "operationId": "list_animals_v1_animals_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response List Animals V1 Animals Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/companions/animals/select": {
+      "post": {
+        "summary": "Select Animals",
+        "description": "选择两只搭子：一只生活搭子、一只心理搭子；预设与自定义可混搭。\n\n预设用 animal_id 引用目录；自定义用 custom 对象自由填写物种、名字、性格与世界观。\n两只必须不同（按解析后的 id 判定），同一天开始各自成长。",
+        "operationId": "select_animals_v1_companions_animals_select_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnimalSelectIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnimalSelectOut"
                 }
               }
             }
@@ -1307,6 +1531,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatTurnOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/companions/{role}/life-diary": {
+      "post": {
+        "summary": "Create Life Diary",
+        "description": "Generate today's fictional diary and show it in the companion chat dialog.\n\nThe companion's generation day is the day-zero anchor. Same-day calls are\nidempotent via request_log, so the dialog never duplicates a diary.",
+        "operationId": "create_life_diary_v1_companions__role__life_diary_post",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Role"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LifeDiaryIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LifeDiaryOut"
                 }
               }
             }
@@ -4233,6 +4523,108 @@
         ],
         "title": "AccountOut"
       },
+      "AnimalChoice": {
+        "properties": {
+          "animal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Id"
+          },
+          "custom": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomAnimalIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "AnimalChoice",
+        "description": "单个搭子的选择：预设用 animal_id，自定义用 custom 对象（二选一）。"
+      },
+      "AnimalSelectIn": {
+        "properties": {
+          "physical_animal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Animal"
+          },
+          "psychological_animal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Psychological Animal"
+          },
+          "physical": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnimalChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "psychological": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnimalChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "AnimalSelectIn"
+      },
+      "AnimalSelectOut": {
+        "properties": {
+          "physical": {
+            "type": "object",
+            "title": "Physical"
+          },
+          "psychological": {
+            "type": "object",
+            "title": "Psychological"
+          },
+          "born_on": {
+            "type": "string",
+            "title": "Born On"
+          }
+        },
+        "type": "object",
+        "required": [
+          "physical",
+          "psychological",
+          "born_on"
+        ],
+        "title": "AnimalSelectOut"
+      },
       "AuthorizationIn": {
         "properties": {
           "scope": {
@@ -4917,6 +5309,154 @@
           "model_status": {
             "type": "string",
             "title": "Model Status"
+          },
+          "animal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Id"
+          },
+          "animal_emoji": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Emoji"
+          },
+          "animal_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal En"
+          },
+          "animal_species": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Species"
+          },
+          "animal_personality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Personality"
+          },
+          "island_region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Region"
+          },
+          "island_region_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Region Key"
+          },
+          "island_region_function": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Region Function"
+          },
+          "animal_color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Color"
+          },
+          "animal_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Identity"
+          },
+          "animal_traits": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Traits"
+          },
+          "animal_props": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Props"
+          },
+          "animal_appearance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Appearance"
+          },
+          "animal_custom": {
+            "type": "boolean",
+            "title": "Animal Custom",
+            "default": false
           }
         },
         "type": "object",
@@ -5067,6 +5607,164 @@
           "shared_source"
         ],
         "title": "ContextDiagnosticOut"
+      },
+      "CustomAnimalIn": {
+        "properties": {
+          "species": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Species"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "name_en": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name En"
+          },
+          "personality": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Personality"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identity"
+          },
+          "traits": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traits"
+          },
+          "world_view": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World View"
+          },
+          "props": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Props"
+          },
+          "appearance": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appearance"
+          },
+          "emoji": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emoji"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "preferred_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "physical",
+                  "psychological"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Role"
+          }
+        },
+        "type": "object",
+        "required": [
+          "species",
+          "name"
+        ],
+        "title": "CustomAnimalIn",
+        "description": "用户自由创建的角色：物种与名字必填，其余是可选的基础设定。"
       },
       "DiaryEntry": {
         "properties": {
@@ -5441,7 +6139,8 @@
             "type": "string",
             "enum": [
               "live",
-              "mock"
+              "mock",
+              "manual"
             ],
             "title": "Mode Used"
           }
@@ -5483,6 +6182,255 @@
           "anchor_id"
         ],
         "title": "JournalGenerate"
+      },
+      "LifeDiaryIn": {
+        "properties": {
+          "day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          }
+        },
+        "type": "object",
+        "title": "LifeDiaryIn"
+      },
+      "LifeDiaryOut": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role"
+          },
+          "day": {
+            "type": "string",
+            "title": "Day"
+          },
+          "born_on": {
+            "type": "string",
+            "title": "Born On"
+          },
+          "day_index": {
+            "type": "integer",
+            "title": "Day Index"
+          },
+          "life_day": {
+            "type": "integer",
+            "title": "Life Day"
+          },
+          "display_age": {
+            "type": "integer",
+            "title": "Display Age"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "model",
+              "template"
+            ],
+            "title": "Source"
+          },
+          "mode_used": {
+            "type": "string",
+            "enum": [
+              "live",
+              "mock"
+            ],
+            "title": "Mode Used"
+          },
+          "diary_id": {
+            "type": "string",
+            "title": "Diary Id"
+          },
+          "message_id": {
+            "type": "string",
+            "title": "Message Id"
+          },
+          "animal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Id"
+          },
+          "animal_name_cn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Name Cn"
+          },
+          "animal_name_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Name En"
+          },
+          "animal_species": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Species"
+          },
+          "animal_color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Color"
+          },
+          "animal_identity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Animal Identity"
+          },
+          "island_region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Region"
+          },
+          "island_effect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Effect"
+          },
+          "animal_custom": {
+            "type": "boolean",
+            "title": "Animal Custom",
+            "default": false
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "day",
+          "born_on",
+          "day_index",
+          "life_day",
+          "display_age",
+          "title",
+          "summary",
+          "text",
+          "source",
+          "mode_used",
+          "diary_id",
+          "message_id"
+        ],
+        "title": "LifeDiaryOut"
+      },
+      "ManualEntry": {
+        "properties": {
+          "summary": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Summary"
+          },
+          "feelings": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Feelings"
+          },
+          "todos": {
+            "items": {
+              "$ref": "#/components/schemas/Todo"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Todos"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9-]{1,64}$",
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "summary",
+          "feelings",
+          "todos",
+          "day",
+          "request_id"
+        ],
+        "title": "ManualEntry"
       },
       "MealAnalyzeIn": {
         "properties": {

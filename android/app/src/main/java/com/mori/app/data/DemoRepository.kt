@@ -92,20 +92,20 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
     private val demoAnimals = listOf(
         demoAnimal("01", "🦊", "狐狸", "橘跳", "Jumpy", "永远精力充沛的开心果", "晴芽原野", "sunny", "运动与活力", "physical"),
         demoAnimal("02", "🐰", "垂耳兔", "芽芽", "Yaya", "温柔浪漫的幻想家", "松果森林", "pine", "情绪与治愈", "psychological"),
-        demoAnimal("03", "🐈‍⬛", "黑猫", "墨叽", "Moki", "傲娇又爱吐槽", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("03", "🐈‍⬛", "黑猫", "墨叽", "Moki", "傲娇又爱吐槽", "星眠山谷", "starry", "睡眠与陪伴", "psychological"),
         demoAnimal("04", "🐶", "金毛", "布丁", "Pudding", "热情黏人的小太阳", "晴芽原野", "sunny", "运动与活力", "physical"),
         demoAnimal("05", "🐻", "棕熊", "栗宝", "Kuri", "憨厚可靠的老好人", "松果森林", "pine", "情绪与治愈", "physical"),
-        demoAnimal("06", "🐊", "鳄鱼", "牙牙", "Fang", "嘴硬心软的拽哥", "晴芽原野", "sunny", "运动与活力", "physical"),
-        demoAnimal("07", "🦈", "鲨鱼", "阿浪", "Wave", "阳光可靠的大块头", "泡泡水湾", "bubble", "娱乐与解压", "psychological"),
+        demoAnimal("06", "🐊", "鳄鱼", "牙牙", "Fang", "嘴硬心软的拽哥", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
+        demoAnimal("07", "🦉", "猫头鹰", "阿策", "Sage", "冷静理性的军师", "星眠山谷", "starry", "睡眠与陪伴", "psychological"),
         demoAnimal("08", "🐧", "企鹅", "冰啵", "Bobo", "乐天派小迷糊", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
-        demoAnimal("09", "🐑", "绵羊", "云朵", "Fluffy", "随时随地都想睡觉", "星眠山谷", "starry", "睡眠与陪伴", "psychological"),
-        demoAnimal("10", "🐹", "仓鼠", "囤囤", "Tutu", "满脑子都是吃的", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
-        demoAnimal("11", "🦝", "浣熊", "偷乐", "Loki", "鬼点子超多的捣蛋鬼", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
-        demoAnimal("12", "🦆", "鸭子", "嘎嘎", "Gaga", "话多自信的焦点人物", "晴芽原野", "sunny", "运动与活力", "physical"),
-        demoAnimal("13", "🦌", "小鹿", "斑斑", "Dapple", "优雅内敛的森系文青", "松果森林", "pine", "情绪与治愈", "psychological"),
+        demoAnimal("09", "🐑", "绵羊", "云朵", "Fluffy", "随时随地都想睡觉", "晴芽原野", "sunny", "运动与活力", "psychological"),
+        demoAnimal("10", "🐹", "仓鼠", "囤囤", "Tutu", "满脑子都是吃的", "松果森林", "pine", "情绪与治愈", "physical"),
+        demoAnimal("11", "🦝", "浣熊", "偷乐", "Loki", "鬼点子超多的捣蛋鬼", "星眠山谷", "starry", "睡眠与陪伴", "physical"),
+        demoAnimal("12", "🐥", "小鸡", "啾米", "Chimi", "对什么都充满好奇", "晴芽原野", "sunny", "运动与活力", "physical"),
+        demoAnimal("13", "🐾", "小熊猫", "柚柚", "Yoyo", "古灵精怪的小甜心", "松果森林", "pine", "情绪与治愈", "psychological"),
         demoAnimal("14", "🦦", "水獭", "石崽", "Pebble", "珍惜每一份小幸福", "泡泡水湾", "bubble", "娱乐与解压", "physical"),
-        demoAnimal("15", "🐸", "青蛙", "呱吉", "Gaji", "随遇而安的快乐哲学家", "松果森林", "pine", "情绪与治愈", "psychological"),
-        demoAnimal("16", "🐺", "灰狼", "阿凛", "Rin", "外冷内热的守护者", "晴芽原野", "sunny", "运动与活力", "physical")
+        demoAnimal("15", "🐸", "青蛙", "呱吉", "Gaji", "随遇而安的快乐哲学家", "泡泡水湾", "bubble", "娱乐与解压", "psychological"),
+        demoAnimal("16", "🐺", "灰狼", "阿凛", "Rin", "外冷内热的守护者", "星眠山谷", "starry", "睡眠与陪伴", "physical")
     )
     private var _wearable = WearableState(
         apiAvailable = false,
@@ -272,10 +272,12 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
             return ServiceResult.Ok(conversations.getOrPut(k) { mutableListOf() }.toList())
         }
         val bucket = conversations.getOrPut(k) { mutableListOf() }
-        val dayIndex = maxOf(0, bucket.count { it.topicId?.startsWith("life-diary-") == true } - 1)
+        val companion = _companions.first { it.role == mode }
+        val topic = "life-diary-$mode-${companion.animalId}-${Clock.today()}"
+        if (bucket.any{it.topicId==topic}) return ServiceResult.Ok(bucket.filterNot{it.deleted}, "今天的成长日记已写好")
+        val dayIndex = daysSince(companion.bornOn)
         val lifeDay = dayIndex + 1
         val now = Clock.nowTime()
-        val companion = _companions.first { it.role == mode }
         val displayName = companion.animalEn?.let { "${companion.name}（$it）" } ?: companion.name
         val species = companion.animalSpecies ?: if (mode == "physical") "狐狸" else "猫头鹰"
         val region = companion.islandRegion ?: "晴芽原野"
@@ -294,7 +296,7 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
                 + "记下一件小事：${theme}。傍晚想起从家乡出发时的心情，"
                 + "四区保持原样，也没有谁被责怪；决定明天继续从小处往前走。",
             createdAt = now,
-            topicId = "life-diary-$mode-demo-$lifeDay",
+            topicId = topic,
             conversationKey = k
         ))
         // 对话框档案卡上的「第 N 天」跟随当天日记前进
@@ -487,40 +489,46 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         return ServiceResult.Ok(_topics.toList())
     }
 
-    override suspend fun getCompanions(): ServiceResult.Ok<List<Companion>> = ServiceResult.Ok(_companions.toList())
+    private fun daysSince(day:String?) = runCatching {
+        java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(day ?: Clock.today()),java.time.LocalDate.parse(Clock.today())).toInt().coerceAtLeast(0)
+    }.getOrDefault(0)
+
+    override suspend fun getCompanions(): ServiceResult.Ok<List<Companion>> =
+        ServiceResult.Ok(_companions.map { it.copy(lifeDay=1+daysSince(it.bornOn)) })
 
     override suspend fun listAnimals(): ServiceResult.Ok<List<AnimalOption>> = ServiceResult.Ok(demoAnimals)
 
-    override suspend fun selectAnimals(
-        physicalId: String,
-        psychologicalId: String
-    ): ServiceResult<Pair<Companion, Companion>> {
-        val p = demoAnimals.firstOrNull { it.id == physicalId }
-            ?: return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "生活搭子动物不存在")
-        val s = demoAnimals.firstOrNull { it.id == psychologicalId }
-            ?: return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "心理搭子动物不存在")
-        if (p.id == s.id) {
-            return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "两只搭子必须选择不同的动物")
+    override suspend fun selectAnimals(physicalId: String, psychologicalId: String) =
+        selectCompanions(physicalId, psychologicalId, null, null)
+
+    init {
+        store?.pairJson?.let { raw ->
+            runCatching {
+                val data = JSONObject(raw)
+                fun custom(k: String): CustomAnimal? = data.optJSONObject(k)?.let { a ->
+                    fun field(key: String) = a.optString(key).ifBlank { null }
+                    CustomAnimal(a.getString("species"), a.getString("name"), field("name_en"),
+                        field("personality"), field("identity"), field("traits"), field("props"),
+                        field("appearance"), field("emoji"), field("color"), field("region"))
+                }
+                setPair(data.optString("p"), data.optString("s"), custom("pc"), custom("sc"),data)
+            }
         }
-        _companions[0] = _companions[0].copy(
-            name = p.nameCn, age = 1, animalId = p.id, animalEmoji = p.emoji,
-            animalEn = p.nameEn, animalSpecies = p.species, animalPersonality = p.personality,
-            islandRegion = p.region, islandRegionKey = p.regionKey,
-            islandRegionFunction = p.regionFunction, lifeDay = 1
-        )
-        _companions[1] = _companions[1].copy(
-            name = s.nameCn, age = 1, animalId = s.id, animalEmoji = s.emoji,
-            animalEn = s.nameEn, animalSpecies = s.species, animalPersonality = s.personality,
-            islandRegion = s.region, islandRegionKey = s.regionKey,
-            islandRegionFunction = s.regionFunction, lifeDay = 1
-        )
-        return ServiceResult.Ok(_companions[0] to _companions[1], "已从生成日开始成长：${p.nameCn} / ${s.nameCn}")
     }
 
-    override suspend fun selectCompanions(
+    override suspend fun selectCompanions(physical: String?, psychological: String?,
+        physicalCustom: CustomAnimal?, psychologicalCustom: CustomAnimal?) =
+        setPair(physical, psychological, physicalCustom, psychologicalCustom)
+
+    private fun setPair(
         physical: String?, psychological: String?,
-        physicalCustom: CustomAnimal?, psychologicalCustom: CustomAnimal?
+        physicalCustom: CustomAnimal?, psychologicalCustom: CustomAnimal?, restored: JSONObject?=null
     ): ServiceResult<Pair<Companion, Companion>> {
+        val before=_companions.toList()
+        val keys = listOf(physicalCustom?.let { it.species + it.name } ?: physical, psychologicalCustom?.let { it.species + it.name } ?: psychological)
+        if (keys.distinct().size != 2 || physicalCustom == null && demoAnimals.none { it.id == physical }
+            || psychologicalCustom == null && demoAnimals.none { it.id == psychological })
+            return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "请选择两位不同的搭子")
         fun apply(index: Int, presetId: String?, custom: CustomAnimal?): Boolean {
             if (custom != null) {
                 val region = custom.region ?: "晴芽原野"
@@ -531,7 +539,7 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
                     "松果森林" -> "情绪与治愈"; "泡泡水湾" -> "娱乐与解压"; "星眠山谷" -> "睡眠与陪伴"; else -> "运动与活力"
                 }
                 _companions[index] = _companions[index].copy(
-                    name = custom.name, age = 1, animalId = "C-${custom.species}",
+                    name = custom.name, age = 1, animalId = "C-${custom.species}-${custom.name}",
                     animalEmoji = custom.emoji ?: "✦", animalEn = custom.nameEn ?: "",
                     animalSpecies = custom.species, animalPersonality = custom.personality ?: "正在认识自己的新伙伴",
                     animalIdentity = custom.identity, animalTraits = custom.traits,
@@ -552,6 +560,19 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
         }
         if (!apply(0, physical, physicalCustom)) return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "生活搭子不存在")
         if (!apply(1, psychological, psychologicalCustom)) return ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "心理搭子不存在")
+        _companions.indices.forEach { i ->
+            val next=_companions[i]
+            val old=before[i].takeIf {it.animalId==next.animalId}
+            val born=restored?.optString("born$i")?.takeIf{it.isNotBlank()} ?: old?.bornOn ?: Clock.today()
+            _companions[i]=next.copy(bornOn=born,lifeDay=1+daysSince(born),age=old?.age ?: 1,
+                animalIdentity=if(next.animalCustom)next.animalIdentity else null,
+                animalTraits=if(next.animalCustom)next.animalTraits else null,
+                animalProps=if(next.animalCustom)next.animalProps else null,
+                animalAppearance=if(next.animalCustom)next.animalAppearance else null)
+        }
+        store?.pairJson = JSONObject().put("p", physical).put("s", psychological)
+            .put("born0",_companions[0].bornOn).put("born1",_companions[1].bornOn)
+            .put("pc",physicalCustom?.toJson()).put("sc",psychologicalCustom?.toJson()).toString()
         return ServiceResult.Ok(_companions[0] to _companions[1], "两只搭子已确认，今天开始成长")
     }
 

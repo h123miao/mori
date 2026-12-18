@@ -14,9 +14,9 @@ import org.json.JSONObject
  * - entryId -> notebookId 归属映射（未绑定真实 notebookId 前的本地方案）
  * - 贴纸循环序号、一次性连续打卡贴纸领取记录
  */
-class LocalDiaryPrefs(context: Context) {
+class LocalDiaryPrefs(context: Context, accountKey: String) {
     private val sp = context.applicationContext
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getSharedPreferences(PREFS_NAME + "_" + android.net.Uri.encode(accountKey), Context.MODE_PRIVATE)
 
     var selectedNotebookId: String?
         get() = sp.getString(KEY_SELECTED_BOOK, null)

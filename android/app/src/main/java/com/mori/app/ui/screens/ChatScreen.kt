@@ -120,6 +120,7 @@ fun ChatScreen(
     var journalError by remember { mutableStateOf<String?>(null) }
     var writingLifeDiary by remember { mutableStateOf(false) }
     // 当前私聊对象的动物档案：对话框标题、气泡名字和顶部档案卡都从这里取
+    var cast by remember(accountId,mode){mutableStateOf<List<Companion>>(emptyList())}
     var companion by remember(accountId, mode) { mutableStateOf<Companion?>(null) }
     val listState = rememberLazyListState()
 
@@ -184,9 +185,9 @@ fun ChatScreen(
             is ServiceResult.Ok -> { messages = r.data; error = null }
             is ServiceResult.Err -> error = "会话加载失败：${r.message}"
         }
-        if (isPrivate) {
+        if (isPrivate || mode=="group") {
             when (val c = repo.getCompanions()) {
-                is ServiceResult.Ok -> companion = c.data.firstOrNull { it.role == mode }
+                is ServiceResult.Ok -> { cast=c.data; companion = c.data.firstOrNull { it.role == mode } }
                 is ServiceResult.Err -> Unit  // 档案读取失败不挡住对话，标题走兜底名
             }
         }
@@ -234,7 +235,7 @@ fun ChatScreen(
                 messages = r.data
                 error = null
                 when (val c = repo.getCompanions()) {
-                    is ServiceResult.Ok -> companion = c.data.firstOrNull { it.role == mode }
+                    is ServiceResult.Ok -> { cast=c.data; companion = c.data.firstOrNull { it.role == mode } }
                     is ServiceResult.Err -> Unit
                 }
                 onStatus(r.notice ?: "森屿岛日记已写入对话框")
@@ -484,7 +485,7 @@ fun ChatScreen(
                     }
                 }
                 if (isPrivate) item { CompanionAnimalCard(companion, mode) }
-                items(messages) { msg -> MessageBubble(msg, companion) }
+                items(messages) { msg -> MessageBubble(msg, cast.find{it.role==msg.speaker} ?: companion) }
                 if (sending) item {
                     Text("发送中…", fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 6.dp))
                 }
@@ -548,7 +549,7 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
-                androidx.compose.material3.FilterChip(
+                if(isPrivate) androidx.compose.material3.FilterChip(
                     selected = false,
                     onClick = { scope.launch { writeLifeDiary() } },
                     enabled = !sending && !writingLifeDiary,
@@ -748,7 +749,7 @@ private fun CompanionAnimalCard(companion: Companion?, mode: String) {
         Text("森屿岛 $region · $fn", fontSize = 12.sp, color = DeepGreen)
         Spacer(Modifier.height(4.dp))
         val born = c.bornOn?.takeIf { it.isNotBlank() }?.let { "自 $it 起" } ?: "自选择日起"
-        Text("第 ${c.lifeDay} 天 · ${c.age} 岁 · $born按天长大", fontSize = 11.sp, color = MutedInk)
+        Text("第 ${c.lifeDay} 天 · ${c.age} 岁 · ${born}按天长大", fontSize = 11.sp, color = MutedInk)
         Spacer(Modifier.height(4.dp))
         Text("点下方「写今日森屿岛日记」，当天的小事会写进这个对话框。", fontSize = 11.sp, color = MintText)
     }
@@ -783,7 +784,7 @@ private fun ReminderCard(onConfirmTask: (String) -> Unit) {
             modifier = Modifier.clickable { showBasis = !showBasis })
         if (showBasis) {
             Spacer(Modifier.height(6.dp))
-            Text("来源：手表记录 24 分钟步行 + 与阿衡的聊天；任务 ID t-walk-01。确认只记一次，次日回顾出现一次。",
+            Text("来源：手表记录 24 分钟步行 + 与生理搭子的聊天；任务 ID t-walk-01。确认只记一次，次日回顾出现一次。",
                 fontSize = 11.sp, color = MutedInk)
         }
     }

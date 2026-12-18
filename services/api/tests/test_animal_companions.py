@@ -26,7 +26,7 @@ def test_animal_catalog_has_sixteen_animals_and_four_regions(client, monkeypatch
     assert len(data["regions"]) == 4
     assert data["tree"] == "森愿树"
     assert "不会责怪用户" in data["tree_rule"]
-    assert {item["name_cn"] for item in data["items"]} >= {"橘跳", "芽芽", "阿浪", "阿凛"}
+    assert {item["name_cn"] for item in data["items"]} >= {"橘跳", "芽芽", "阿策", "阿凛"}
     # 角色基础素材（世界观/职业/道具/外形）随目录下发，供自由创作参考
     first = data["items"][0]
     for key in ("color", "identity", "traits", "props", "appearance"):
@@ -57,9 +57,9 @@ def test_select_two_animals_and_grow_in_dialog(client, monkeypatch):
     assert chosen["physical"]["name"] == "橘跳"
     assert chosen["physical"]["animal_en"] == "Jumpy"
     assert chosen["physical"]["island_region"] == "晴芽原野"
-    assert chosen["psychological"]["name"] == "阿浪"
-    assert chosen["psychological"]["animal_en"] == "Wave"
-    assert chosen["psychological"]["island_region"] == "泡泡水湾"
+    assert chosen["psychological"]["name"] == "阿策"
+    assert chosen["psychological"]["animal_en"] == "Sage"
+    assert chosen["psychological"]["island_region"] == "星眠山谷"
 
     companions = client.get("/v1/companions", headers=headers).json()["items"]
     by_role = {item["role"]: item for item in companions}
@@ -157,7 +157,7 @@ def test_custom_animal_selection_and_basics_reach_model(client, monkeypatch):
     assert chosen["physical"]["custom"] is True
     assert chosen["physical"]["animal_species"] == "会发光的云朵鲸"
     assert chosen["physical"]["animal_identity"] == "星图绘制师"
-    assert chosen["psychological"]["animal_species"] == "小鹿"
+    assert chosen["psychological"]["animal_species"] == "小熊猫"
 
     companions = client.get("/v1/companions", headers=headers).json()["items"]
     by_role = {item["role"]: item for item in companions}
@@ -200,4 +200,4 @@ def test_mixed_preset_and_legacy_select_still_works(client, monkeypatch):
         headers=headers,
     )
     assert structured.status_code == 200, structured.text
-    assert structured.json()["psychological"]["animal_species"] == "小鹿"
+    assert structured.json()["psychological"]["animal_species"] == "小熊猫"

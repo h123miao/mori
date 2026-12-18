@@ -94,6 +94,12 @@ def assemble(
         f"context|{user_id}|{mode}|{'|'.join(audiences)}|"
         f"{'share' if share_summary else 'private'}|{topic or '-'}"
     )
+    # 更新热点偏好、授权、角色或对话内容后，不能重用上次组装的文本。
+    if share_summary:
+        allow_external = store.get_topic_settings(user_id)["external_requests_enabled"]
+        topic_candidates = sorted((t for t in topic_candidates if allow_external or t.get("demo")),
+                                  key=lambda t: bool(t.get("demo")))[:12]
+    use_cache = use_cache and not share_summary and not any(c.get("keywords") for c in personas)
     cached = store.get_retrieval_cache(user_id, cache_key) if use_cache else None
     if cached:
         # 会话层信息永远现场组装，不进缓存。

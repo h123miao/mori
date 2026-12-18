@@ -5,6 +5,7 @@ package com.mori.app.data
  * 单元测试可用 InMemoryDemoPersistence 模拟「强制结束后重开」。
  */
 interface DemoPersistence {
+    var pairJson: String?
     var conversationsJson: String?
     var tasksJson: String?
     var journalJson: String?
@@ -18,6 +19,7 @@ interface DemoPersistence {
 
 /** 仅用于单元测试：进程内保存，模拟同一台设备重开 App。 */
 class InMemoryDemoPersistence : DemoPersistence {
+    override var pairJson: String? = null
     override var conversationsJson: String? = null
     override var tasksJson: String? = null
     override var journalJson: String? = null

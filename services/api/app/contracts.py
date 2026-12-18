@@ -602,6 +602,13 @@ class TopicIn(BaseModel):
     external_id: Optional[str] = None
     fetched_at: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _reserve_rss_ids(self) -> "TopicIn":
+        # 按 id 更新或按 external_id 去重时，客户端都不能改写公共订阅缓存。
+        if self.id.startswith("rss_") or (self.external_id or "").startswith("rss_"):
+            raise ValueError("rss_ 标识仅供服务端订阅使用")
+        return self
+
 
 class TopicSettingsOut(BaseModel):
     """外部兴趣请求开关：关闭后只展示已缓存/示例来源，不发起新请求。"""

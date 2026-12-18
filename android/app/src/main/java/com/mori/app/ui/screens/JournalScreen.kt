@@ -54,6 +54,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,7 +115,7 @@ import kotlin.math.abs
  * - 数据契约里没有 time / mood / image / notebook 字段：
  *   · 时间  → 用 day（当前数据的最小时间粒度），不编造具体时分；
  *   · 心情  → 由 feelings / summary 关键词温和派生（仅展示，不落库）；
- *   · 图片  → 装饰性缩略占位，接入真实图片字段后替换 ImageArea() 即可；
+ *   · 图片仅在本机按账号和条目保存。
  *   · 标签  → 由分类 + 心情词 + 来源 派生。
  * - 日历压缩到约 1/3 屏高：单元格 36dp、无横线、7 列紧凑、放进纸质卡片。
  * - 标题「手写感」用轻微斜体 + 字距 + 手绘下划线模拟；若要真手写字体，
@@ -121,7 +123,15 @@ import kotlin.math.abs
  */
 
 @Composable
-fun DiaryScreen(
+fun DiaryScreen(accountKey:String,repo:MoriRepository, selectedDay:String?,onDayChange:(String?)->Unit,onOpenChat:(String)->Unit){
+    androidx.compose.runtime.CompositionLocalProvider(LocalJournalAccount provides accountKey) {
+        JournalRoot(accountKey,repo,selectedDay,onDayChange,onOpenChat)
+    }
+}
+
+@Composable
+private fun JournalRoot(
+    accountKey: String,
     repo: MoriRepository,
     selectedDay: String?,
     onDayChange: (String?) -> Unit,
@@ -150,7 +160,7 @@ fun DiaryScreen(
             ) <= 0f
         }.getOrDefault(false)
     }
-    val prefs = remember(context) { LocalDiaryPrefs(context) }
+    val prefs = remember(context, accountKey) { LocalDiaryPrefs(context, accountKey) }
     var customSpecs by remember { mutableStateOf(prefs.customNotebooks()) }
     // 预设本 + 持久化恢复的自定义本
     val notebooks = remember(customSpecs) {
@@ -174,7 +184,7 @@ fun DiaryScreen(
     var stickerIndexes by remember { mutableStateOf(prefs.stickerIndexes) }
     var streakBadges by remember { mutableStateOf(prefs.claimedStreakBadges) }
     var pendingStreakBadge by remember { mutableStateOf<String?>(null) }
-    var previewImageIndex by remember { mutableStateOf<Int?>(null) }
+
     var quickMenuDay by remember { mutableStateOf<String?>(null) }
     var monthAnimDir by remember { mutableStateOf(1) } // 1 前进 · -1 后退，供方向过渡动画使用
     // 筛选面板多选状态
@@ -244,6 +254,8 @@ fun DiaryScreen(
         return
     }
 
+    val visiblePages=calendar?.entries.orEmpty().filter{prefs.entryNotebookMap[it.id]?.let { id->id==effectiveBookId } ?: true}
+    fun newPage(day:String)=JournalEntry("new-"+UUID.randomUUID(), "psychological",day,"","",emptyList(),"","manual")
     val categories = calendar?.categories.orEmpty()
 
     if (manageCategories) {
@@ -257,7 +269,8 @@ fun DiaryScreen(
     editing?.let { entry ->
         JournalEditor(repo, nb, entry, categories, onCancel = { editing = null }, onSaved = { saved ->
             calendar = calendar?.let { loaded ->
-                loaded.copy(entries = loaded.entries.map { if (it.id == saved.id) saved else it })
+                if(entry.id.startsWith("new-"))prefs.assignEntry(saved.id,effectiveBookId)
+                loaded.copy(entries = loaded.entries.filterNot{it.id==saved.id}+saved)
             }
             editing = null
         })
@@ -295,9 +308,7 @@ fun DiaryScreen(
         )
     }
 
-    previewImageIndex?.let { idx ->
-        ImagePreviewDialog(nb, idx, onDismiss = { previewImageIndex = null })
-    }
+
 
     pendingStreakBadge?.let { key ->
         StreakBadgeDialog(nb, key, onClaim = {
@@ -312,11 +323,11 @@ fun DiaryScreen(
         QuickDayMenu(
             nb = nb, day = day,
             isAnniversary = day in anniversaries,
-            onWrite = { quickMenuDay = null; onOpenChat("physical") },
+            onWrite = { quickMenuDay = null; onDayChange(day); editing = newPage(day) },
             onAddTodo = {
                 quickMenuDay = null
                 onDayChange(day) // 定位到当日，用编辑入口补待办
-                editing = calendar?.entries.orEmpty().firstOrNull { it.day == day }
+                editing = visiblePages.firstOrNull { it.day == day } ?: newPage(day)
             },
             onToggleAnniversary = {
                 prefs.toggleAnniversary(day) // 内部已写入 SharedPreferences
@@ -327,6 +338,14 @@ fun DiaryScreen(
         )
     }
 
+    val pageScroll=rememberScrollState()
+    var detailsTop by remember { mutableStateOf(0) }
+    LaunchedEffect(selectedDay,calendar!=null) {
+        if(selectedDay!=null && calendar!=null){
+            kotlinx.coroutines.delay(180)
+            pageScroll.animateScrollTo(detailsTop)
+        }
+    }
     // 主题切换时背景色平滑过渡。
     val pageBg by animateColorAsState(targetValue = nb.bg, animationSpec = tween(320), label = "pageBg")
 
@@ -334,7 +353,7 @@ fun DiaryScreen(
         Modifier
             .fillMaxSize()
             .background(pageBg)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(pageScroll)
             // 底部安全内边距：避免内容被底部导航遮挡（Scaffold 已预留一截，这里再加一截呼吸位）。
             .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -371,18 +390,20 @@ fun DiaryScreen(
 
                 PaperCalendarCard(
                     month = month, today = today, nb = book,
-                    entries = calendar?.entries.orEmpty(), categories = categories,
+                    entries = visiblePages, categories = categories,
                     selectedDay = selectedDay,
                     anniversaries = anniversaries,
                     animDir = monthAnimDir,
                     reduceMotion = reduceMotion,
                     onDay = { day ->
                         month = YearMonth.from(LocalDate.parse(day))
+                        sectionTab=0
                         onDayChange(day)
                     },
                     onMonth = { next ->
                         monthAnimDir = if (next > month) 1 else -1
                         month = next
+                        onDayChange((if(next==YearMonth.from(today))today else next.atDay(1)).toString())
                     },
                     onToday = { monthAnimDir = 1; month = YearMonth.from(today); onDayChange(today.toString()) },
                     onLongPressDay = { day -> quickMenuDay = day; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
@@ -398,7 +419,7 @@ fun DiaryScreen(
         if (query.isNotBlank()) {
             // 当月全局搜索（仅用已加载的当月数据，不做服务端检索）。
             SearchResults(
-                nb = nb, query = query, entries = calendar?.entries.orEmpty(),
+                nb = nb, query = query, entries = visiblePages,
                 categories = categories,
                 onPick = { day ->
                     month = YearMonth.from(LocalDate.parse(day))
@@ -409,6 +430,9 @@ fun DiaryScreen(
         } else {
             when (sectionTab) {
                 0 -> {
+                    Spacer(Modifier.fillMaxWidth().height(1.dp).onGloballyPositioned {
+                        detailsTop=it.positionInParent().y.toInt()
+                    })
                     DayContent(
                         nb = nb,
                         date = selectedDay?.let(LocalDate::parse) ?: today,
@@ -419,7 +443,7 @@ fun DiaryScreen(
                         bookId = effectiveBookId,
                         entryBookMap = prefs.entryNotebookMap,
                         filters = ActiveFilters(filterCategoryIds, filterMoods, filterHasTodo, filterSources),
-                        onWrite = { onOpenChat("physical") },
+                        onWrite = { editing=newPage(selectedDay ?: today.toString()) },
                         onEdit = { editing = it },
                         onPlan = { entry, todo ->
                             if (!savingChecklist && "${entry.id}|${todo.id}" !in joinedTodos) {
@@ -468,14 +492,13 @@ fun DiaryScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             next
                         },
-                        onPreviewImage = { idx -> previewImageIndex = idx },
                         onAssignToBook = { entryId ->
                             prefs.assignEntry(entryId, effectiveBookId)
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
                     )
                     // 本月心情分布统计（跟随已加载当月数据）。
-                    MoodStats(nb, calendar?.entries.orEmpty())
+                    MoodStats(nb, visiblePages)
                 }
                 1 -> CategoryBoard(nb, categories, onManage = { manageCategories = true })
             }
@@ -801,7 +824,7 @@ private fun PaperCalendarCard(
                             date = date, inMonth = inMonth, isWeekend = col >= 5,
                             isToday = date == today,
                             selected = selectedDay == dayKey,
-                            marks = marksFor(entriesByDay[dayKey].orEmpty()).copy(
+                            marks = marksFor(entriesByDay[dayKey].orEmpty(),categories).copy(
                                 anniv = dayKey in anniversaries
                             ),
                             nb = nb,
@@ -831,7 +854,7 @@ private fun PaperCalendarCard(
 }
 
 @Composable
-private fun CalendarCell(
+private fun androidx.compose.foundation.layout.RowScope.CalendarCell(
     date: LocalDate, inMonth: Boolean, isWeekend: Boolean, isToday: Boolean,
     selected: Boolean, marks: DayMarks, nb: DiaryNotebook,
     onClick: () -> Unit, onLongClick: () -> Unit, onDoubleClickToday: (() -> Unit)?
@@ -848,14 +871,14 @@ private fun CalendarCell(
     val desc = buildString {
         append("${date.monthValue}月${date.dayOfMonth}日")
         if (marks.diary) append("，有日记")
-        if (marks.todo) append("，有待办")
+        if (marks.todo) append("，有${marks.bars.size}项待办")
         if (marks.anniv) append("，纪念日")
         if (isToday) append("，今天")
     }
     Box(
         Modifier
             .weight(1f)
-            .height(36.dp)
+            .height(50.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(cellBg)
             .semantics { contentDescription = desc }
@@ -893,6 +916,9 @@ private fun CalendarCell(
                         .graphicsLayer { translationX = -5f; translationY = -6f }
                         .semantics { contentDescription = "纪念日" })
                 }
+            }
+            marks.bars.take(3).forEach{bar->
+                Box(Modifier.fillMaxWidth(.82f).padding(vertical=1.dp).height(3.dp).clip(RoundedCornerShape(4.dp)).background(bar))
             }
             // 状态：优先心情 emoji（有日记时），否则圆点。
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -979,7 +1005,6 @@ private fun DayContent(
     onPlan: (JournalEntry, JournalTodo) -> Unit,
     onToggle: (JournalEntry, JournalTodo) -> Unit,
     onCycleSticker: (JournalEntry) -> Int,
-    onPreviewImage: (Int) -> Unit,
     onAssignToBook: (String) -> Unit
 ) {
     val catById = categories.associateBy { it.id }
@@ -1003,7 +1028,6 @@ private fun DayContent(
                     onPlan = { todo -> onPlan(entry, todo) },
                     onToggle = { todo -> onToggle(entry, todo) },
                     onCycleSticker = { onCycleSticker(entry) },
-                    onPreviewImage = onPreviewImage,
                     onAssignToBook = { onAssignToBook(entry.id) }
                 )
                 Spacer(Modifier.height(10.dp))
@@ -1028,12 +1052,12 @@ private fun EmptyDiaryState(nb: DiaryNotebook, date: LocalDate, onWrite: () -> U
             modifier = Modifier.semantics { contentDescription = "空白日记插画" })
         Text("${date.monthValue}月${date.dayOfMonth}日，还是空白的一页",
             fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = nb.ink)
-        Text("和搭子聊几句，把它轻轻写下来吧", fontSize = 12.sp, color = nb.muted)
+        Text("写一篇手账，或在私聊结束后生成。", fontSize = 12.sp, color = nb.muted)
         Text("小提示：顶部的日记本书签可以左右滑动哦",
             fontSize = 10.sp, color = nb.accent, fontStyle = FontStyle.Italic)
         Spacer(Modifier.height(4.dp))
         Button(onClick = onWrite, shape = RoundedCornerShape(12.dp)) {
-            Text("写下今天", color = Color.White)
+            Text("写一篇手账", color = Color.White)
         }
     }
 }
@@ -1050,7 +1074,6 @@ private fun DiaryEntryCard(
     onPlan: (JournalTodo) -> Unit,
     onToggle: (JournalTodo) -> Unit,
     onCycleSticker: () -> Int,
-    onPreviewImage: (Int) -> Unit,
     onAssignToBook: () -> Unit
 ) {
     val (moodEmoji, moodLabel) = moodOf(entry)
@@ -1060,7 +1083,7 @@ private fun DiaryEntryCard(
     val canFold = summaryText.length > 90
     val shownSummary = if (canFold && !expanded) summaryText.take(90) + "…" else summaryText
     val stickerChar = nb.stickers[sticker.coerceIn(nb.stickers.indices)]
-    val roleLabel = if (entry.role == "physical") "生理搭子" else "心理搭子"
+    val roleLabel = if(entry.modeUsed=="manual") "我的手账" else if (entry.role == "physical") "生理搭子" else "心理搭子"
 
     Box(Modifier.fillMaxWidth()) {
         Column(
@@ -1101,15 +1124,17 @@ private fun DiaryEntryCard(
                         .semantics { contentDescription = if (expanded) "收起摘要" else "展开摘要全文" })
             }
 
-            // 图片缩略图（装饰占位，可点开全屏预览；接入真实图片字段后替换这里）
-            ImageArea(nb, onPreviewImage)
+
+            Text("感 受", fontSize=11.sp, color=nb.accent, fontWeight=FontWeight.SemiBold)
+            Text(entry.feelings.ifBlank{"还没有写下感受"},fontSize=13.sp,color=nb.ink)
+            JournalPictures(entry.id)
 
             // 标签：分类 + 来源
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 entry.todos.mapNotNull { t -> categories.find { c -> c.id == t.categoryId }?.name }
                     .distinct().take(3).forEach { tag -> Tag(nb, "#$tag") }
-                Tag(nb, if (entry.modeUsed == "mock") "#本地整理" else "#对话手账")
+                Tag(nb, when(entry.modeUsed){"manual"->"#自己写的";"mock"->"#本地整理";else->"#对话手账"})
             }
 
             // 待办（保留第 08 轮勾选 / 加入计划逻辑；完成态删除线 + 颜色过渡）
@@ -1146,7 +1171,7 @@ private fun DiaryEntryCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text("搭子留言 · 只读", fontSize = 10.sp, color = nb.accent, fontWeight = FontWeight.SemiBold)
-                Text(entry.companionMessage, fontSize = 12.sp, color = nb.ink)
+                Text(entry.companionMessage.ifBlank { "这页没有搭子留言。" }, fontSize = 12.sp, color = nb.ink)
             }
 
             // 归入当前本（本地篇数独立统计的手动归属入口）
@@ -1159,7 +1184,7 @@ private fun DiaryEntryCard(
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = -2.dp, end = 12.dp)
+                .padding(end = 12.dp)
                 .graphicsLayer { rotationZ = if (sticker % 2 == 0) 8f else -8f }
                 .clip(RoundedCornerShape(3.dp))
                 .background(nb.accentSoft.copy(alpha = 0.85f))
@@ -1169,26 +1194,6 @@ private fun DiaryEntryCard(
                 .padding(horizontal = 8.dp, vertical = 2.dp)
                 .semantics { contentDescription = "贴纸 $stickerChar，点击切换" }
         ) { Text(stickerChar, fontSize = 13.sp) }
-    }
-}
-
-@Composable
-private fun ImageArea(nb: DiaryNotebook, onPreview: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        repeat(3) { i ->
-            Box(
-                Modifier
-                    .size(width = 56.dp, height = 44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Brush.linearGradient(listOf(nb.accentSoft, nb.paperAlt)))
-                    .border(1.dp, nb.line, RoundedCornerShape(8.dp))
-                    .clickable { onPreview(i) }
-                    .semantics { contentDescription = "查看第 ${i + 1} 张图片预览" },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(listOf("🌤️", "🌿", "📷")[i], fontSize = 16.sp)
-            }
-        }
     }
 }
 
@@ -1470,10 +1475,10 @@ private fun ThemedCard(nb: DiaryNotebook, title: String, content: @Composable Co
 
 private data class DayMarks(
     val diary: Boolean, val todo: Boolean, val anniv: Boolean,
-    val moodEmoji: String = "📖", val moodLabel: String = "记一笔"
+    val bars:List<Color> = emptyList(), val moodEmoji: String = "📖", val moodLabel: String = "记一笔"
 )
 
-private fun marksFor(dayEntries: List<JournalEntry>): DayMarks {
+private fun marksFor(dayEntries: List<JournalEntry>, categories:List<JournalCategory>): DayMarks {
     val (emoji, label) = dayEntries.firstOrNull()?.let { moodOf(it) } ?: ("📖" to "记一笔")
     return DayMarks(
         diary = dayEntries.isNotEmpty(),
@@ -1481,6 +1486,7 @@ private fun marksFor(dayEntries: List<JournalEntry>): DayMarks {
         anniv = dayEntries.any {
             Regex("纪念日|周年|生日|anniversary").containsMatchIn(it.feelings + it.summary)
         },
+        bars = dayEntries.flatMap { it.todos }.map { todo -> categoryColor(categories.find{it.id==todo.categoryId}).copy(alpha=if(todo.done) .45f else 1f) },
         moodEmoji = emoji, moodLabel = label
     )
 }
@@ -1499,7 +1505,7 @@ private fun matchesFilters(entry: JournalEntry, f: ActiveFilters, catById: Map<S
     if (f.moods.isNotEmpty() && moodKey(entry) !in f.moods) return false
     if (f.hasTodo && entry.todos.isEmpty()) return false
     if (f.sources.isNotEmpty()) {
-        val src = if (entry.modeUsed == "mock") "local" else "chat"
+        val src = if (entry.modeUsed in setOf("manual","mock")) "local" else "chat"
         if (src !in f.sources) return false
     }
     return true
@@ -1740,28 +1746,6 @@ private fun FilterChips(
 }
 
 /* ------------------------------ 图片全屏预览（mock） ------------------------------ */
-
-@Composable
-private fun ImagePreviewDialog(nb: DiaryNotebook, index: Int, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("图片预览 · ${index + 1}/3", color = nb.ink) },
-        text = {
-            Box(
-                Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(16.dp))
-                    .background(Brush.linearGradient(listOf(nb.accentSoft, nb.cover.first(), nb.cover.last()))),
-                contentAlignment = Alignment.Center
-            ) {
-                PaperTexture(nb.paperStyle, nb.line, nb.accent)
-                Text(listOf("🌤️", "🌿", "📷")[index.coerceIn(0, 2)], fontSize = 72.sp,
-                    modifier = Modifier.semantics { contentDescription = "图片 mock 预览" })
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = nb.accent) } }
-    )
-}
-
-/* ------------------------------ 连续打卡贴纸提示 ------------------------------ */
 
 @Composable
 private fun StreakBadgeDialog(nb: DiaryNotebook, key: String, onClaim: () -> Unit) {

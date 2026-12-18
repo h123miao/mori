@@ -49,7 +49,11 @@ internal class DemoJournal(private val store: DemoPersistence?) {
     }
 
     fun edit(entry: JournalEntry): ServiceResult<JournalEntry> {
-        val current = entries[entry.id] ?: return error("日记不存在")
+        if(entry.id.startsWith("new-") && entry.summary.isBlank() && entry.feelings.isBlank() && entry.todos.isEmpty())
+            return error("先写一点内容吧")
+        val current = entries[entry.id] ?: if(entry.id.startsWith("new-"))
+            entry.copy(id=entry.id.replaceFirst("new-","local-"),companionMessage="",modeUsed="manual")
+        else return error("日记不存在")
         if (entry.todos.any { it.categoryId !in categories }) return error("请使用已有的任务分类")
         val updated = current.copy(summary = entry.summary, feelings = entry.feelings, todos = entry.todos)
         entries[updated.id] = updated

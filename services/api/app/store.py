@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -480,6 +480,15 @@ def user_today(user: dict[str, Any]) -> date:
     return user_now(user).date()
 
 
+def wearable_window(user: dict[str, Any]) -> tuple[date, date]:
+    try:
+        days = int(os.getenv("MORI_WEARABLE_WINDOW_DAYS", "366"))
+    except ValueError:
+        days = 366
+    today = user_today(user)
+    return today - timedelta(days=max(1, days)), today + timedelta(days=1)
+
+
 def parse_day(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -768,6 +777,19 @@ def select_animals(
     """Bind two chosen animals to the two companions and restart their growth day."""
     with db() as conn:
         for role, animal in (("physical", physical), ("psychological", psychological)):
+            previous = conn.execute(
+                "SELECT animal_id FROM companions WHERE user_id=? AND role=?", (user_id, role),
+            ).fetchone()
+            if previous and previous[0] == animal["id"]:
+                # Saving an unchanged companion must not restart its growth or erase diary links.
+                if animal.get("custom"):
+                    conn.execute(
+                        "UPDATE companions SET animal_json=?,animal_personality=?,island_region=?,"
+                        "island_region_key=?,island_region_function=? WHERE user_id=? AND role=?",
+                        (json.dumps(animal, ensure_ascii=False), animal["personality"], animal["region"],
+                         animal["region_key"], animal["region_function"], user_id, role),
+                    )
+                continue
             conn.execute(
                 "UPDATE companions SET name=?, age=1, keywords='[]', born_on=?, "
                 "animal_id=?, animal_emoji=?, animal_en=?, animal_species=?, "
@@ -1441,11 +1463,13 @@ WEARABLE_METRICS: tuple[tuple[str, str, str], ...] = (
 def wearable_metrics_inventory(user_id: str, start: str, end: str) -> list[dict[str, Any]]:
     """逐项返回指标可用性；只认真实穿戴记录，心理指标无来源一律「暂无记录」。"""
     records = list_wearables(user_id, start, end)
+    aliases = {"sleep_minutes": "sleep", "spo2_percent": "blood_oxygen", "stress_index": "stress"}
     by_key: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
         if rec.get("source") != "wearable":
             continue
-        by_key.setdefault(rec["metric_key"], []).append(rec)
+        key = rec["metric_key"]
+        by_key.setdefault(aliases.get(key, key), []).append(rec)
     result: list[dict[str, Any]] = []
     for key, label, scope in WEARABLE_METRICS:
         items = by_key.get(key, [])

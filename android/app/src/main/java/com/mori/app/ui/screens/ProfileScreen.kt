@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,7 +109,7 @@ fun ProfileScreen(
                 .background(if (dataSource == DataSource.API) PaleOrange else PaleGreen)
                 .clickable { onOpenSourceSwitch() }
                 .padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text("数据源：${if (dataSource == DataSource.API) "真实服务 8000" else "免后端 Demo"} · 点击切换",
+                Text("数据源：${if (dataSource == DataSource.API) "真实服务" else "免后端 Demo"} · 点击切换",
                     fontSize = 12.sp, color = if (dataSource == DataSource.API) WarmOrange else DeepGreen)
             }
             Spacer(Modifier.height(10.dp))
@@ -135,11 +136,12 @@ fun ProfileScreen(
         ServiceStatusCard(repo, dataSource)
         Spacer(Modifier.height(18.dp))
 
-        SectionTitle("我的报告 · 生理/心理分别可达")
+        val today=com.mori.app.data.Clock.today()
+        SectionTitle("我的报告")
         Spacer(Modifier.height(12.dp))
-        ReportEntry("本日报告", "12 月 11 日", onOpenReport)
-        ReportEntry("本月报告", "2026 年 12 月", onOpenReport)
-        ReportEntry("年度报告", "2026 年", onOpenReport)
+        ReportEntry("本日报告", today, onOpenReport)
+        ReportEntry("本月报告", today.take(7), onOpenReport)
+        ReportEntry("年度报告", today.take(4), onOpenReport)
         Spacer(Modifier.height(18.dp))
 
         WearableSection(repo, accountId)
@@ -161,24 +163,78 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun AnimalCompanionSection(repo: MoriRepository) {
+fun AnimalCompanionSection(repo: MoriRepository, onSaved: () -> Unit = {}) {
     var options by remember { mutableStateOf<List<AnimalOption>>(emptyList()) }
-    var physicalId by remember { mutableStateOf("01") }
-    var psychologicalId by remember { mutableStateOf("07") }
+    var physicalId by remember { mutableStateOf("06") }
+    var psychologicalId by remember { mutableStateOf("14") }
     var physicalCustom by remember { mutableStateOf<CustomAnimal?>(null) }
     var psychologicalCustom by remember { mutableStateOf<CustomAnimal?>(null) }
     var editing by remember { mutableStateOf<String?>(null) } // "physical" | "psychological"
     var status by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    var ready by remember(repo){mutableStateOf(false)}
+    var savingPair by remember{mutableStateOf(false)}
+    var attempt by remember{mutableStateOf(0)}
+    LaunchedEffect(repo,attempt) {
+        status=null
         when (val r = repo.listAnimals()) {
             is ServiceResult.Ok -> options = r.data
             is ServiceResult.Err -> status = "动物目录读取失败：${r.message}"
         }
     }
 
-    SectionTitle("选择你的动物搭子 · 森屿岛")
+    val current = remember { mutableStateOf(0) }
+    LaunchedEffect(repo,attempt) {
+        val existing=repo.getCompanions()
+        if(existing is ServiceResult.Err){status=existing.message;return@LaunchedEffect}
+        existing.getOrNull()?.forEach { a ->
+            a.animalId?.let { if (a.role=="physical") physicalId=it else psychologicalId=it }
+            if (a.animalCustom) {
+                val c = CustomAnimal(a.animalSpecies.orEmpty(),a.name,a.animalEn,a.animalPersonality,a.animalIdentity,
+                    a.animalTraits,a.animalProps,a.animalAppearance,a.animalEmoji,a.animalColor,a.islandRegion)
+                if (a.role=="physical") physicalCustom=c else psychologicalCustom=c
+            }
+        }
+        ready=true
+    }
+    if(!ready || options.isEmpty()){
+        Text(status ?: "正在准备登岛名册…",color=MutedInk)
+        if(status!=null)TextButton(onClick={attempt++}){Text("重新读取")}
+        return
+    }
+    SectionTitle("选两位登岛搭子")
+    Row {
+        listOf("生理搭子","心理搭子").forEachIndexed { i,role ->
+            TextButton(onClick={ current.value=i }) {
+                Text((if(current.value==i) "● " else "○ ") + role + " · " +
+                    (if(i==0) physicalCustom?.name ?: options.find { it.id==physicalId }?.nameCn.orEmpty()
+                    else psychologicalCustom?.name ?: options.find { it.id==psychologicalId }?.nameCn.orEmpty()))
+            }
+        }
+    }
+    com.mori.app.data.islandIds.chunked(4).forEach { group ->
+        Row(Modifier.fillMaxWidth()) {
+            group.forEach { id ->
+                val picked=(id==physicalId && physicalCustom==null)||(id==psychologicalId && psychologicalCustom==null)
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                    .background(if(picked) com.mori.app.ui.theme.PaleGreen else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable {
+                        if (current.value==0) {
+                            if(id==psychologicalId && psychologicalCustom==null) { psychologicalId=physicalId; psychologicalCustom=physicalCustom }
+                            physicalId=id; physicalCustom=null
+                        } else {
+                            if(id==physicalId && physicalCustom==null) { physicalId=psychologicalId; physicalCustom=psychologicalCustom }
+                            psychologicalId=id; psychologicalCustom=null
+                        }
+                        current.value=1-current.value
+                    }.padding(3.dp), horizontalAlignment=Alignment.CenterHorizontally) {
+                    AnimalArt(id,Modifier.size(55.dp))
+                    Text(options.find{it.id==id}?.nameCn.orEmpty(),fontSize=13.sp,color=Ink)
+                }
+            }
+        }
+    }
     Spacer(Modifier.height(8.dp))
     Text("可从 16 只预设里挑，也完全自定义物种、性格与世界观；两只搭子须不同，选择当天是第 1 天。", fontSize = 12.sp, color = MutedInk)
     Spacer(Modifier.height(10.dp))
@@ -251,6 +307,7 @@ private fun AnimalCompanionSection(repo: MoriRepository) {
     Button(
         onClick = {
             status = null
+            savingPair=true
             scope.launch {
                 val r = repo.selectCompanions(
                     physical = if (physicalCustom == null) physicalId else null,
@@ -258,13 +315,14 @@ private fun AnimalCompanionSection(repo: MoriRepository) {
                     physicalCustom = physicalCustom,
                     psychologicalCustom = psychologicalCustom
                 )
+                savingPair=false
                 status = when (r) {
-                    is ServiceResult.Ok -> r.notice ?: "两只搭子已确认，今天开始成长"
+                    is ServiceResult.Ok -> { onSaved(); r.notice ?: "两只搭子已确认，今天开始成长" }
                     is ServiceResult.Err -> "选择失败：${r.message}"
                 }
             }
         },
-        enabled = physicalId != psychologicalId || physicalCustom != null || psychologicalCustom != null
+        enabled = !savingPair && editing==null && (physicalId != psychologicalId || physicalCustom != null || psychologicalCustom != null)
     ) { Text("确认选择两只搭子") }
     status?.let { Text(it, fontSize = 12.sp, color = MutedInk) }
 }
@@ -541,15 +599,15 @@ private fun HealthConnectSteps(repo: ApiRepository, accountId: String) {
                         // 血氧（最近一条）
                         val oxygen = client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, range))
                         oxygen.records.lastOrNull()?.let { rec ->
-                            collected += com.mori.app.data.WearableRecord(day.toString(), "blood_oxygen",
-                                (rec.percentage.value * 100).toInt().toString(), "%", "wearable",
+                            collected += com.mori.app.data.WearableRecord(day.toString(), "spo2_percent",
+                                rec.percentage.value.toInt().toString(), "%", "wearable",
                                 sourceName(listOf(rec.metadata.dataOrigin)), "hc-o2-$day")
                         }
                         // 睡眠（最近一段，用时长分钟）
                         val sleeps = client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, range))
                         sleeps.records.lastOrNull()?.let { rec ->
                             val minutes = java.time.Duration.between(rec.startTime, rec.endTime).toMinutes()
-                            collected += com.mori.app.data.WearableRecord(day.toString(), "sleep", minutes.toString(),
+                            collected += com.mori.app.data.WearableRecord(day.toString(), "sleep_minutes", minutes.toString(),
                                 "分钟", "wearable", sourceName(listOf(rec.metadata.dataOrigin)), "hc-sleep-$day")
                         }
                         records = collected
@@ -677,7 +735,8 @@ private fun metricLabel(key: String): String = when (key) {
     "steps" -> "步数"
     "sleep" -> "睡眠"
     "heart_rate" -> "心率"
-    "blood_oxygen" -> "血氧"
+    "blood_oxygen", "spo2_percent" -> "血氧"
+    "sleep_minutes" -> "睡眠"
     "stress" -> "压力"
     "mood" -> "情绪"
     "vitality" -> "元气"

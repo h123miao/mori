@@ -457,6 +457,8 @@ class ApiRepository(
             (0 until arr.length()).map { i -> parseCompanion(arr.getJSONObject(i)) }
         }
 
+    suspend fun island(day: String) = serviceGet("/v1/island?date=$day") { parseIsland(it) }
+
     override suspend fun listAnimals(): ServiceResult<List<AnimalOption>> =
         serviceGet("/v1/animals") { json ->
             val arr = json.optJSONArray("items") ?: JSONArray()
@@ -608,7 +610,9 @@ class ApiRepository(
         }
 
     override suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry> =
-        serviceWrite("PATCH", "/v1/journal/entries/${entry.id}", entry.editJson().toString()) { it.toJournalEntry() }
+        if(entry.id.startsWith("new-")) servicePost("/v1/journal/entries", entry.editJson()
+            .put("day",entry.day).put("request_id",entry.id).toString()) { it.toJournalEntry() }
+        else serviceWrite("PATCH", "/v1/journal/entries/${entry.id}", entry.editJson().toString()) { it.toJournalEntry() }
 
     override suspend fun planFromTodo(entryId: String, todoId: String): ServiceResult<TodoPlan> =
         servicePost("/v1/journal/entries/$entryId/todos/$todoId/plan", "{}") { o ->

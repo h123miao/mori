@@ -63,9 +63,15 @@ fun HomeScreen(
     accountId: String,
     displayName: String,
     dataSource: DataSource,
+    openIsland: () -> Unit,
     onOpenChat: (String) -> Unit,
     onConfirmTask: (String) -> Unit
 ) {
+    var buddies by remember { mutableStateOf<List<com.mori.app.data.Companion>>(emptyList()) }
+    var article by remember { mutableStateOf<Topic?>(null) }
+    var inbox by remember { mutableStateOf(false) }
+    val inboxPrefs=androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("news-$dataSource-$accountId",0)
+    var read by remember { mutableStateOf(inboxPrefs.getBoolean("read",false)) }
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
     var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
     var hiddenTopics by remember { mutableStateOf(setOf<String>()) }
@@ -75,32 +81,45 @@ fun HomeScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(refresh) {
+        buddies=repo.getCompanions().getOrNull().orEmpty().sortedBy{it.role}
         when (val r = repo.getTasks()) { is ServiceResult.Ok -> tasks = r.data; is ServiceResult.Err -> taskError = r.message }
         when (val r = repo.getTopics()) { is ServiceResult.Ok -> topics = r.data; else -> {} }
     }
 
-    Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Spacer(Modifier.height(24.dp))
-        Text("你好，$displayName", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Spacer(Modifier.height(4.dp))
-        Text("${todayLabel()} · ${if (dataSource == DataSource.API) "真实服务" else "免后端 Demo"}",
-            fontSize = 13.sp, color = if (dataSource == DataSource.API) WarmOrange else MutedInk)
-        Spacer(Modifier.height(20.dp))
-
-        SectionTitle("四种对话")
+    article?.let { NewsReader(it){article=null}; return }
+    if(inbox) {
+        androidx.activity.compose.BackHandler { inbox=false }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)){
+            Tag("‹  返回"){inbox=false}
+            Block("消息中心 · 本地通知"){
+                Text("森屿岛开放了，点开地图就能看看搭子去哪儿了。")
+                Tag("看看小家"){openIsland()}
+                Text("有空记下今天的感受吧。可以在聊天结束时生成手账。")
+            }
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(horizontal=16.dp)) {
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text("${todayLabel()}   ·   今日精选",Modifier.weight(1f),fontSize=21.sp,color=DeepGreen,fontWeight=FontWeight.Bold)
+            Tag(if(read)"消息" else "消息  2"){inbox=true;read=true;inboxPrefs.edit().putBoolean("read",true).apply()}
+        }
+        Spacer(Modifier.height(10.dp))
+        HomePair(buddies,openIsland,onOpenChat)
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ChatEntry("生理私聊", "阿衡 · 运动饮食", DeepGreen, PaleGreen, "physical", onOpenChat, Modifier.weight(1f))
-            ChatEntry("心理私聊", "小栖 · 倾诉倾听", WarmOrange, PaleOrange, "psychological", onOpenChat, Modifier.weight(1f))
+            ChatEntry("生理私聊", (buddies.firstOrNull()?.name ?: "")+" · 运动饮食", DeepGreen, PaleGreen, "physical", onOpenChat, Modifier.weight(1f))
+            ChatEntry("心理私聊", (buddies.getOrNull(1)?.name ?: "")+" · 倾诉倾听", WarmOrange, PaleOrange, "psychological", onOpenChat, Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             ChatEntry("三人群聊", "身心一起", MintText, PaleGreen, "group", onOpenChat, Modifier.weight(1f))
-            ChatEntry("看搭子聊天", "旁观 · 可暂停", MutedInk, CreamCard, "watch", onOpenChat, Modifier.weight(1f))
+            ChatEntry("搭子闲聊", "听听岛上故事", MutedInk, CreamCard, "watch", onOpenChat, Modifier.weight(1f))
         }
         Spacer(Modifier.height(24.dp))
 
-        SectionTitle("今日提醒 · 任务有幂等 id")
+        SectionTitle("今日提醒")
         Spacer(Modifier.height(12.dp))
         taskError?.let { Text("服务状态：$it", fontSize = 12.sp, color = WarmOrange); Spacer(Modifier.height(8.dp)) }
         tasks.filter { it.status == "pending" && it.horizon == "short" }.forEach { task ->
@@ -110,7 +129,7 @@ fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text(task.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
                     Spacer(Modifier.height(4.dp))
-                    Text("提醒：${task.reminderFrequency} · id ${task.id}", fontSize = 10.sp, color = MutedInk)
+                    Text("${if(task.reminderFrequency=="once") "提醒一次" else "今日提醒"}", fontSize = 10.sp, color = MutedInk)
                     StatusChip(task.status)
                 }
                 Box(Modifier.clip(RoundedCornerShape(10.dp)).background(DeepGreen)
@@ -125,10 +144,10 @@ fun HomeScreen(
             Spacer(Modifier.height(10.dp))
         }
 
-        SectionTitle("热点 · 公开来源")
+        SectionTitle("热点精选")
         Spacer(Modifier.height(12.dp))
-        topics.filter { it.id !in hiddenTopics }.forEach { topic ->
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+        topics.filter { it.id !in hiddenTopics }.sortedByDescending { it.publishedAt }.sortedBy { it.demo }.forEach { topic ->
+            Column(Modifier.fillMaxWidth().clickable { article=topic }.clip(RoundedCornerShape(14.dp)).background(CreamCard)
                 .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
                 Text(topic.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                 Spacer(Modifier.height(4.dp))
@@ -146,18 +165,7 @@ fun HomeScreen(
                 Text("来源：${topic.sourceName} · 发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开"}",
                     fontSize = 11.sp, color = MintText)
                 Spacer(Modifier.height(4.dp))
-                if (topic.url.isNullOrBlank()) {
-                    Text("无可信原链接", fontSize = 11.sp, color = MutedInk)
-                } else {
-                    Text("查看原链接：${topic.url}", fontSize = 11.sp, color = DeepGreen,
-                        modifier = Modifier.clickable {
-                            runCatching {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse(topic.url))
-                                context.startActivity(intent)
-                            }
-                        })
-                }
+                Text("阅读详情  ›",fontSize=13.sp,color=DeepGreen)
                 Spacer(Modifier.height(8.dp))
                 Text("不感兴趣", fontSize = 11.sp, color = WarmOrange, modifier = Modifier.clickable {
                     coroutineScope.launch {
@@ -175,7 +183,7 @@ fun HomeScreen(
             Spacer(Modifier.height(10.dp))
         }
         Spacer(Modifier.height(20.dp))
-        Text("演示数据 · 来源与示例记录已标注", fontSize = 11.sp, color = MutedInk,
+        if(dataSource==DataSource.DEMO) Text("演示数据 · 来源与示例记录已标注", fontSize = 11.sp, color = MutedInk,
             modifier = Modifier.align(Alignment.CenterHorizontally))
         Spacer(Modifier.height(16.dp))
     }

@@ -21,7 +21,12 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+import threading
+from functools import wraps
+
 from .auth import current_user, fail
+
+from .store import wearable_window
 from .journal import router as journal_router, is_farewell
 
 from . import (
@@ -33,9 +38,11 @@ from . import (
     animals,
     clock,
     companion_client,
+    island,
     context as ctx,
     contracts as C,
     reports,
+    rss,
     store,
 )
 
@@ -51,14 +58,32 @@ ALLOWED_AUDIO_MIME = {"audio/webm", "audio/wav", "audio/mpeg", "audio/mp4", "aud
 ALLOWED_MOODS = {"neutral", "happy", "angry"}
 
 
+# Bounded locks serialize role reassignment and daily model writes in this single-worker API.
+_story_locks = [threading.RLock() for _ in range(128)]
+
+
+def story_lock(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _story_locks[hash(kwargs["user"]["user_id"]) % len(_story_locks)]:
+            return fn(*args, **kwargs)
+    return locked
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.init_db()
-    yield
+    scheduler = await island.start()
+    try:
+        async with rss.scheduler():
+            yield
+    finally:
+        await island.stop(scheduler)
 
 
 app = FastAPI(title="MORI business API", version=__version__, lifespan=lifespan)
 app.include_router(journal_router, prefix="/v1/journal")
+app.include_router(island.router, prefix="/v1")
 
 
 @app.exception_handler(HTTPException)
@@ -172,13 +197,10 @@ def check_audience(value: str) -> str:
     return value
 
 
-def wearable_window(user: dict[str, Any]) -> tuple[date, date]:
-    try:
-        days = int(os.getenv("MORI_WEARABLE_WINDOW_DAYS", "366"))
-    except ValueError:
-        days = 366
-    today = store.user_today(user)
-    return today - timedelta(days=max(1, days)), today + timedelta(days=1)
+def character_keywords(c):
+    fields = [c.get(k) for k in ("animal_species", "animal_personality", "animal_identity",
+                                 "island_region", "animal_traits")]
+    return list(dict.fromkeys([str(x)[:100] for x in fields if x] + c.get("keywords", [])))[:12]
 
 
 def check_wearable_source(source: str, source_name: str) -> None:
@@ -215,7 +237,7 @@ def version() -> dict[str, str]:
         "build_revision": BUILD_REVISION,
         "clock": clock.now_iso(),
         "companion_version": (companion_client.peer_version() or "unavailable") if companion_url else COMPANION_SERVICE_VERSION,
-        "companion_provider": COMPANION_SERVICE_PROVIDER,
+        "companion_provider": ("deepseek" if companion_url and store.default_deepseek_config() else COMPANION_SERVICE_PROVIDER),
         "companion_port": companion_url or "in-process-mock",
         "verified_date": clock.local_date("Asia/Shanghai").isoformat(),
         "source": "services/api/app",
@@ -339,6 +361,7 @@ def list_animals(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]
 
 
 @app.post("/v1/companions/animals/select", response_model=C.AnimalSelectOut)
+@story_lock
 def select_animals(
     payload: C.AnimalSelectIn,
     user: dict[str, Any] = Depends(current_user),
@@ -371,8 +394,10 @@ def select_animals(
         fail(400, "duplicate_animal", "两只搭子必须选择不同的动物")
     day = _today_of(user)
     result = store.select_animals(user["user_id"], physical, psychological, day)
+    island.schedule_user(user["user_id"])
     for role in ("physical", "psychological"):
-        result[role] = {**result[role], "born_on": day, "life_day": 1}
+        info = store.life_day_info(user["user_id"], role, day)
+        result[role] = {**result[role], "born_on": info["born_on"], "life_day": info["life_day"]}
     return {**result, "born_on": day}
 
 
@@ -399,7 +424,7 @@ def create_book(
         "owner_user_id": user["user_id"],
         "name": companion.get("name", "搭子"),
         "age": companion.get("age", 24),
-        "keywords": companion.get("keywords", []),
+        "keywords": character_keywords(companion),
         "max_age": payload.max_age,
     }
     # 真实模型只收到无个人信息的探针式年表请求。
@@ -521,7 +546,7 @@ def chat_turn(
     today = _today_of(user)
     personas = [
         {
-            "role": c["role"], "name": c["name"], "age": c["age"], "keywords": c["keywords"],
+            "role": c["role"], "name": c["name"], "age": c["age"], "keywords": character_keywords(c),
         }
         for c in store.list_companions(user_id)
     ]
@@ -658,6 +683,7 @@ def chat_turn(
 
 
 @app.post("/v1/companions/{role}/life-diary", response_model=C.LifeDiaryOut)
+@story_lock
 def create_life_diary(
     role: str,
     payload: C.LifeDiaryIn,
@@ -684,6 +710,11 @@ def create_life_diary(
     # 旧数据或预设则回退到目录查询，保证历史账号平滑迁移。
     animal = store.companion_animal(companion) or animals.animal_by_id(companion.get("animal_id"))
     signals = store.island_signals(user_id, info["day"])
+    if animal and info["day"] <= clock.local_date("Asia/Shanghai").isoformat():
+        # Only fictional actions, never private text or the user's weather.
+        visits = island.snapshot(info["day"], user)["events"]
+        signals["island_visits"] = [f"{v['time']} {animals.REGION_KEYS[v['region']] if v['region']<4 else '森愿树'} {v['title']}"
+                                     for v in visits if animal["id"] in v["actors"] and v["category"] != "关于我"]
     configs = store.provider_configs(user_id)
     config = configs.get(role) or {"provider_id": "mock", "model": "mock"}
     model_payload = {
@@ -1390,7 +1421,7 @@ def start_book(
         "owner_user_id": user_id,
         "name": companion.get("name", "搭子"),
         "age": companion.get("age", 24),
-        "keywords": companion.get("keywords", []),
+        "keywords": character_keywords(companion),
         "max_age": payload.max_age,
         "target_chars": payload.target_chars,
         "retry_on_failure": payload.retry_on_failure,
@@ -1571,7 +1602,7 @@ def _generate_voice_confirm_reply(
     user_id = user["user_id"]
     today = _today_of(user)
     personas = [
-        {"role": c["role"], "name": c["name"], "age": c["age"], "keywords": c["keywords"]}
+        {"role": c["role"], "name": c["name"], "age": c["age"], "keywords": character_keywords(c)}
         for c in store.list_companions(user_id)
     ]
     scopes = [mode]
