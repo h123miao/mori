@@ -9919,6 +9919,15 @@
             "maxItems": 30,
             "title": "Todos"
           },
+          "role": {
+            "type": "string",
+            "enum": [
+              "physical",
+              "psychological"
+            ],
+            "title": "Role",
+            "default": "psychological"
+          },
           "day": {
             "type": "string",
             "format": "date",

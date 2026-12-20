@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MORI"
 include(":app")
+include(":islandPreview")

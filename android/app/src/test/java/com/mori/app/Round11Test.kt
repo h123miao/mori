@@ -38,6 +38,15 @@ class Round11Test {
         assertEquals(saved,DemoRepository(store).getJournalMonth("2026-12").getOrNull()!!.entries.single())
     }
 
+    @Test fun journalsKeepTheirRoleWhenMigratingPaperThemes() {
+        val page = JournalEntry("a", "physical", "2026-12-19", "", "散步", emptyList(), "", "manual")
+        val custom = listOf(CustomNotebookSpec("custom-test", "散步", "🌿", "forest"))
+        assertEquals("physical", page.notebookId(mapOf("a" to "forest"), custom))
+        assertEquals("psychological", page.copy(role = "psychological").notebookId(emptyMap(), custom))
+        assertEquals("custom-test", page.notebookId(mapOf("a" to "custom-test"), custom))
+        assertEquals("physical", page.notebookId(mapOf("a" to "island"), custom))
+    }
+
     @Test fun oneLifeStoryPerAnimalAndDay() = runBlocking {
         val store = InMemoryDemoPersistence()
         val repo = DemoRepository(store)

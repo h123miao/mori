@@ -115,7 +115,7 @@ private fun MoriApp(container: AppContainer) {
     var showSourceSwitch by remember { mutableStateOf(false) }
     var tab by remember(revision) { mutableIntStateOf(0) }
     var chatMode by remember { mutableStateOf<String?>(null) }
-    var journalDay by remember { mutableStateOf<String?>(null) }
+    var journalTarget by remember { mutableStateOf<com.mori.app.data.JournalEntry?>(null) }
     var reportPeriod by remember { mutableStateOf<String?>(null) }
     var reportScope by remember { mutableStateOf("physical") }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -287,8 +287,8 @@ private fun MoriApp(container: AppContainer) {
                     mode = chatMode!!,
                     onBack = { chatMode = null },
                     onConfirmTask = { confirmTask(it) },
-                    onOpenJournal = { day ->
-                        journalDay = day
+                    onOpenJournal = { entry ->
+                        journalTarget = entry
                         tab = 2
                         chatMode = null
                     },
@@ -342,7 +342,7 @@ private fun MoriApp(container: AppContainer) {
                                 dataSource = source
                             )
                             1 -> ExploreScreen(repo)
-                            2 -> DiaryScreen("$source-$accountId",repo, journalDay, onDayChange = { journalDay = it }, onOpenChat = { chatMode = it })
+                            2 -> DiaryScreen("$source-$accountId",repo, journalTarget, onConsumed = { journalTarget = null }, onOpenChat = { chatMode = it })
                             3 -> IslandScreen(repo, accountId, false, {tab=0}, {chatMode=it}, {tab=1})
                             4 -> ProfileScreen(
                                 accountName = state.name,

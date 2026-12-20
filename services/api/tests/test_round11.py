@@ -24,6 +24,20 @@ def test_manual_journal_bindings_and_weather(client, monkeypatch):
     assert client.get('/v1/island',headers=h(other)).json()['weather']=='多云'
 
 
+def test_manual_journal_book_role_and_retry(client):
+    headers = h(make_session(client))
+    def post(**values):
+        return client.post("/v1/journal/entries", headers=headers, json=dict(
+            day="2026-12-18", request_id="new-paper", summary="早睡", feelings="", todos=[], **values))
+    assert post(role="animals").status_code == 400
+    assert post().json()["role"] == "psychological"
+    body = post(role="physical").json()
+    assert body["role"] == "physical"
+    assert post(role="physical").json()["id"] == body["id"]
+    pages = client.get("/v1/journal/calendar/2026-12", headers=headers).json()["entries"]
+    assert sorted(p["role"] for p in pages) == ["physical", "psychological"]
+
+
 def test_rebuild_missing_selection_and_check_time(client, monkeypatch):
     monkeypatch.setenv('MORI_NOW', '2026-12-18T12:25:00+08:00')
     u=make_session(client)

@@ -18,6 +18,15 @@ class LocalDiaryPrefs(context: Context, accountKey: String) {
     private val sp = context.applicationContext
         .getSharedPreferences(PREFS_NAME + "_" + android.net.Uri.encode(accountKey), Context.MODE_PRIVATE)
 
+    fun weather(book: String, day: String): Set<String> =
+        sp.getStringSet("weather/$book/$day", emptySet()).orEmpty().toSet()
+
+    fun setWeather(book: String, day: String, labels: Set<String>) {
+        val key = "weather/$book/$day"
+        if (labels.isEmpty()) sp.edit().remove(key).apply()
+        else sp.edit().putStringSet(key, labels.toSet()).apply()
+    }
+
     var selectedNotebookId: String?
         get() = sp.getString(KEY_SELECTED_BOOK, null)
         set(value) {
