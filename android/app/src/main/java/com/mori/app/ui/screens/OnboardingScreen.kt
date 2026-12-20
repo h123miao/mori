@@ -1,246 +1,315 @@
 package com.mori.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import android.Manifest
+import android.app.DatePickerDialog
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mori.app.data.OnboardingAnswers
-import com.mori.app.ui.components.DemoBadge
-import com.mori.app.ui.theme.Cream
-import com.mori.app.ui.theme.CreamCard
-import com.mori.app.ui.theme.DeepGreen
-import com.mori.app.ui.theme.Ink
-import com.mori.app.ui.theme.LineColor
-import com.mori.app.ui.theme.MutedInk
-import com.mori.app.ui.theme.PaleGreen
+import com.mori.app.data.WelcomeResponses
+import com.mori.app.data.islandIds
+import com.mori.app.data.welcomeSurvey
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import kotlin.math.*
 
-private val MOODS = listOf("平静", "有点累", "开心", "焦虑", "专注")
-private val INTERESTS = listOf("阅读", "摄影", "运动", "音乐", "科研", "旅行", "追剧", "烹饪")
-private val RESEARCH = listOf("人工智能", "心理学", "生物", "经济", "文学", "暂未确定")
-private val CONCERNS = listOf("学业压力", "经济压力", "情感困扰", "社交焦虑", "睡眠问题")
-private val SPORTS = listOf("散步", "跑步", "球类", "瑜伽", "几乎没有")
-private val PRESSURE_LEVELS = listOf("无", "轻度", "中度", "较重")
+private val Paper = Color(0xFFFBF8EF)
+private val Pine = Color(0xFF284A39)
+private val Sage = Color(0xFF67795F)
+private val Olive = Color(0xFF738957)
+private val Mist = Color(0xFFE6EAD9)
 
-/**
- * 四步问卷。修复项：全跳过时不得写入"平静/reading/科研/散步"等默认值。
- * 每步是否作答用 answered 标记，草稿由真实选择动态生成，未答则写"（已跳过）"。
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     initialDisplayName: String = "MORI 用户",
     realMode: Boolean = false,
     onFinish: (displayName: String, skipped: Boolean, draft: String, answers: OnboardingAnswers) -> Unit
 ) {
-    var step by remember { mutableIntStateOf(0) }
-    var nickname by remember { mutableStateOf(initialDisplayName) }
-    var mood by remember { mutableStateOf<String?>(null) }
-    var interests by remember { mutableStateOf(setOf<String>()) }
-    var research by remember { mutableStateOf(setOf<String>()) }
-    var concerns by remember { mutableStateOf(setOf<String>()) }
-    var sports by remember { mutableStateOf(setOf<String>()) }
-    var emotionalPressure by remember { mutableStateOf<String?>(null) }
-    var financialPressure by remember { mutableStateOf<String?>(null) }
-    var heightText by remember { mutableStateOf("") }
-    var weightText by remember { mutableStateOf("") }
-    var draftEdited by remember { mutableStateOf<String?>(null) }
-    var answeredAny by remember { mutableStateOf(false) }
-
-    val draft = draftEdited ?: buildDraft(mood, interests, research, concerns, sports)
-
-    fun buildAnswers() = OnboardingAnswers(
-        mood = mood,
-        interests = interests.toList(),
-        researchTopics = research.toList(),
-        concerns = concerns.toList(),
-        emotionalPressure = emotionalPressure,
-        financialPressure = financialPressure,
-        favoriteSports = sports.toList(),
-        heightCm = heightText.toDoubleOrNull(),
-        weightKg = weightText.toDoubleOrNull()
-    )
-
-    Column(Modifier.fillMaxSize().background(Cream).padding(20.dp)) {
-        Spacer(Modifier.height(24.dp))
-        Text("MORI", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = DeepGreen)
-        Spacer(Modifier.height(4.dp))
-        Text("双 AI 搭子 · 认识你自己", fontSize = 13.sp, color = MutedInk)
-        if (realMode) {
-            Spacer(Modifier.height(8.dp))
-            DemoBadge("真实服务模式：确认后会向 8000 建立会话，失败会停在可重试状态")
-        }
-        Spacer(Modifier.height(18.dp))
-        Row {
-            repeat(5) { index ->
-                Box(Modifier.height(4.dp).weight(1f).clip(RoundedCornerShape(2.dp))
-                    .background(if (index <= step) DeepGreen else LineColor))
-                if (index < 4) Spacer(Modifier.width(4.dp))
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            when (step) {
-                0 -> OnboardStep("此刻的状态", "先给自己一个标签，稍后可以改。") {
-                    LabeledField("怎么称呼你", nickname) { nickname = it }
-                    ChoiceChips("心情（可跳过）", MOODS, mood?.let { setOf(it) } ?: emptySet()) {
-                        mood = it; answeredAny = true
-                    }
-                }
-                1 -> OnboardStep("兴趣与科研方向", "选几个你愿意聊的话题，可跳过。") {
-                    ChoiceChips("兴趣", INTERESTS, interests) { interests = toggle(interests, it); answeredAny = true }
-                    ChoiceChips("科研方向", RESEARCH, research) { research = toggle(research, it); answeredAny = true }
-                }
-                2 -> OnboardStep("压力与情绪", "这部分可以跳过，不会强迫回答。") {
-                    ChoiceChips("最近在意的事", CONCERNS, concerns) { concerns = toggle(concerns, it); answeredAny = true }
-                    Spacer(Modifier.height(8.dp))
-                    ChoiceChips("情感压力（可跳过）", PRESSURE_LEVELS, emotionalPressure?.let { setOf(it) } ?: emptySet()) {
-                        emotionalPressure = it; answeredAny = true
-                    }
-                    ChoiceChips("经济压力（可跳过）", PRESSURE_LEVELS, financialPressure?.let { setOf(it) } ?: emptySet()) {
-                        financialPressure = it; answeredAny = true
-                    }
-                    Text("敏感项可跳过，之后在日记里自愿补充。", fontSize = 12.sp, color = MutedInk)
-                }
-                3 -> OnboardStep("运动与基础生理", "这些信息只进入健康档案，可跳过。") {
-                    ChoiceChips("喜欢的运动", SPORTS, sports) { sports = toggle(sports, it); answeredAny = true }
-                    Spacer(Modifier.height(8.dp))
-                    LabeledField("身高 cm（可跳过）", heightText) { heightText = it; answeredAny = true }
-                    LabeledField("体重 kg（可跳过）", weightText) { weightText = it; answeredAny = true }
-                }
-                else -> {
-                    Text("第一章 · 认识自己", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Spacer(Modifier.height(6.dp))
-                    DemoBadge(if (answeredAny) "AI 草稿 · 基于你的选择 · 可编辑" else "AI 草稿 · 全部跳过 · 可编辑")
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = draft, onValueChange = { draftEdited = it },
-                        modifier = Modifier.fillMaxWidth().height(190.dp), shape = RoundedCornerShape(12.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text("确认后进入心理日记，草稿将保存为可编辑条目。", fontSize = 12.sp, color = MutedInk)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (step > 0) TextButton(onClick = { step-- }, Modifier.weight(0.6f)) { Text("上一步", color = MutedInk) }
-            if (step < 4) {
-                TextButton(onClick = { step++ }, Modifier.weight(0.7f)) { Text("跳过", color = MutedInk) }
-                Button(onClick = { step++ }, Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
-                    shape = RoundedCornerShape(12.dp)) { Text("下一步") }
-            } else {
-                Button(onClick = { onFinish(nickname, !answeredAny, draft, buildAnswers()) }, Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepGreen),
-                    shape = RoundedCornerShape(12.dp)) { Text("确认保存，进入心理日记") }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
+    var step by rememberSaveable { mutableIntStateOf(0) }
+    var nickname by rememberSaveable { mutableStateOf(initialDisplayName.takeUnless { it == "MORI 用户" }.orEmpty()) }
+    var birthday by rememberSaveable { mutableStateOf("") }
+    var marks by rememberSaveable { mutableStateOf(LongArray(welcomeSurvey.size)) }
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (step == 3) step++
     }
-}
-
-/** 草稿只反映真实作答；未答不写默认值。 */
-private fun buildDraft(
-    mood: String?, interests: Set<String>, research: Set<String>,
-    concerns: Set<String>, sports: Set<String>
-): String {
-    val lines = mutableListOf("第一章 · 认识自己", "")
-    if (mood == null && interests.isEmpty() && research.isEmpty() && concerns.isEmpty() && sports.isEmpty()) {
-        lines += "你跳过了这一步。这里先留白——想说的时候，随时回来补充。"
-        return lines.joinToString("\n")
+    val question = welcomeSurvey.getOrNull(step)
+    val number = step + 1
+    val selected = marks.getOrNull(step) ?: 0L
+    val count = java.lang.Long.bitCount(selected)
+    val canAdvance = when (number) {
+        1 -> nickname.isNotBlank()
+        2 -> birthday.isNotEmpty()
+        4 -> true
+        else -> selected != 0L || question == null
     }
-    lines += "基于你刚才的选择，先记下这些："
-    mood?.let { lines += "· 此刻的状态：$it" }
-    if (interests.isNotEmpty()) lines += "· 有兴趣：${interests.joinToString("、")}"
-    if (research.isNotEmpty()) lines += "· 科研方向：${research.joinToString("、")}"
-    if (concerns.isNotEmpty()) lines += "· 最近在意：${concerns.joinToString("、")}"
-    if (sports.isNotEmpty()) lines += "· 喜欢的运动：${sports.joinToString("、")}"
-    lines += ""
-    lines += "这是草稿，你可以随时修改。AI 不代替你说话。"
-    return lines.joinToString("\n")
-}
-
-@Composable
-private fun OnboardStep(title: String, subtitle: String, content: @Composable () -> Unit) {
-    Column {
-        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Spacer(Modifier.height(4.dp))
-        Text(subtitle, fontSize = 13.sp, color = MutedInk)
-        Spacer(Modifier.height(20.dp))
-        content()
+    fun back() {
+        focus.clearFocus()
+        if (step > 0) step--
     }
-}
-
-@Composable
-private fun LabeledField(label: String, value: String, onChange: (String) -> Unit) {
-    var text by remember { mutableStateOf(value) }
-    Column {
-        Text(label, fontSize = 13.sp, color = MutedInk)
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(value = text, onValueChange = { text = it; onChange(it) },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(10.dp))
-        Spacer(Modifier.height(12.dp))
+    fun next() {
+        if (!canAdvance) return
+        focus.clearFocus()
+        if (question == null) {
+            val result = WelcomeResponses(marks)
+            val chapter = result.chapter()
+            onFinish(nickname.trim(), chapter.isBlank(), chapter, result.answers(birthday))
+        } else if (number == 4 && context.checkSelfPermission(coarse) != PackageManager.PERMISSION_GRANTED) {
+            permission.launch(coarse)
+        } else step++
     }
-}
+    BackHandler(step > 0) { back() }
 
-@Composable
-private fun ChoiceChips(label: String, options: List<String>, selected: Set<String>, onToggle: (String) -> Unit) {
-    Column {
-        Text(label, fontSize = 13.sp, color = MutedInk)
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.chunked(2).forEach { pair ->
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { option ->
-                        val active = option in selected
-                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(if (active) PaleGreen else CreamCard)
-                            .border(1.dp, if (active) DeepGreen else LineColor, RoundedCornerShape(10.dp))
-                            .clickable { onToggle(option) }.padding(vertical = 10.dp, horizontal = 12.dp),
-                            contentAlignment = Alignment.Center) {
-                            Text(option, fontSize = 13.sp, color = if (active) DeepGreen else Ink,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                textAlign = TextAlign.Center)
+    Box(Modifier.fillMaxSize().background(Paper)) {
+        PaperSprigs()
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Wordmark()
+            Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                if (step > 0) IconButton(onClick = ::back, modifier = Modifier.align(Alignment.CenterStart)
+                    .background(Mist.copy(alpha = .72f), CircleShape)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "上一题", tint = Pine, modifier = Modifier.size(21.dp))
+                }
+                if (question != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("$number / ${welcomeSurvey.size}", color = Sage, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Box(Modifier.width(112.dp).height(4.dp).clip(CircleShape).background(Mist)) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(number.toFloat() / welcomeSurvey.size)
+                                .clip(CircleShape).background(Pine))
                         }
                     }
+                    if (step > 0) TextButton(onClick = {
+                        if (number == 2) birthday = ""
+                        marks = marks.copyOf().also { it[step] = 0 }
+                        step++
+                    }, modifier = Modifier.align(Alignment.CenterEnd)) {
+                        Text("跳过", color = Sage)
+                    }
                 }
             }
+            key(step) {
+                if (question == null) {
+                    WelcomeCircle(nickname.trim(), Modifier.weight(1f), realMode)
+                } else {
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.height(32.dp))
+                        val title = if (number == 9) question.title.replace("感情连接", "\n感情连接") else question.title
+                        Text(title, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading), color = Pine, fontSize = 27.sp, fontWeight = FontWeight.Bold,
+                            lineHeight = 38.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 5.dp).semantics { heading() })
+                        Spacer(Modifier.height(10.dp))
+                        val hint = when (number) {
+                            1 -> "在森屿岛，大家都这样称呼你"
+                            2 -> "选择年、月、日，生日仅保存在本机"
+                            3 -> "请选择一项，仅保存在本机"
+                            4 -> "你可以自己决定是否开启"
+                            5 -> "选择符合你的，可多选 · 已选 $count 项"
+                            else -> if (question.limit == 3) "最多选 3 项 · 已选 $count 项" else "选一个最符合你感受的答案"
+                        }
+                        Text(hint, fontSize = 15.sp, color = Sage, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(32.dp))
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            when (number) {
+                                1 -> OutlinedTextField(
+                                    value = nickname,
+                                    onValueChange = { if (it.length <= 32) nickname = it },
+                                    singleLine = true, placeholder = { Text("输入你的名字或昵称", color = Sage) },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    keyboardActions = KeyboardActions(onNext = { next() }),
+                                    textStyle = TextStyle(color = Pine, fontSize = 20.sp, textAlign = TextAlign.Center),
+                                    shape = CircleShape, modifier = Modifier.fillMaxWidth(.93f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Olive, unfocusedBorderColor = Color(0xFFDADCCB),
+                                        focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+                                        cursorColor = Pine
+                                    )
+                                )
+                                2 -> BirthdayField(birthday) { birthday = it }
+                                4 -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(Icons.Rounded.LocationOn, null, tint = Olive, modifier = Modifier.size(52.dp))
+                                    Spacer(Modifier.height(20.dp))
+                                    Text("MORI 希望用大致位置，帮你发现附近的活动、美食和新鲜事。", fontSize = 18.sp,
+                                        lineHeight = 30.sp, color = Pine, textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 18.dp))
+                                    Spacer(Modifier.height(14.dp))
+                                    Text("点「继续」申请大致位置权限。\n拒绝或跳过也能继续使用。", color = Sage,
+                                        fontSize = 14.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
+                                }
+                                else -> FlowRow(
+                                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    maxItemsInEachRow = if (number == 3) 1 else 2
+                                ) {
+                                    question.choices.forEachIndexed { i, text ->
+                                        val active = selected and (1L shl i) != 0L
+                                        val possible = question.toggle(selected, i)
+                                        val ownLine = number == 7 && i < 2
+                                        Box(if (ownLine) Modifier.fillMaxWidth() else Modifier, contentAlignment = Alignment.Center) {
+                                            AnswerChip(text, active, enabled = possible != selected, single = question.limit == 1) {
+                                                marks = marks.copyOf().also { it[step] = possible }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.height(44.dp))
+                    }
+                }
+            }
+            Button(onClick = ::next, enabled = canAdvance, shape = CircleShape,
+                modifier = Modifier.padding(vertical = 20.dp).widthIn(max = 260.dp).fillMaxWidth(.90f).heightIn(min = 60.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Pine, contentColor = Color.White,
+                    disabledContainerColor = Color(0xFFDDE4D4), disabledContentColor = Color(0xFF6A7761))) {
+                Text(if (question == null) "选择我的搭子" else "继续", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
-        Spacer(Modifier.height(14.dp))
     }
 }
 
-private fun toggle(set: Set<String>, item: String): Set<String> =
-    if (item in set) set - item else set + item
+@Composable
+private fun BirthdayField(birthday: String, change: (String) -> Unit) {
+    val context = LocalContext.current
+    val value = if (birthday.isBlank()) null else LocalDate.parse(birthday)
+    Surface(onClick = {
+        val start = value ?: LocalDate.of(2000, 1, 1)
+        DatePickerDialog(context, { _, y, m, d -> change(LocalDate.of(y, m + 1, d).toString()) },
+            start.year, start.monthValue - 1, start.dayOfMonth).apply {
+            datePicker.maxDate = System.currentTimeMillis()
+            show()
+        }
+    }, color = Color.White, shape = CircleShape, shadowElevation = 2.dp) {
+        Row(Modifier.padding(horizontal = 28.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CalendarMonth, null, tint = Olive)
+            Spacer(Modifier.width(14.dp))
+            Text(value?.format(DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")) ?: "选择生日",
+                fontSize = 18.sp, color = Pine)
+        }
+    }
+}
+
+@Composable
+private fun AnswerChip(text: String, active: Boolean, enabled: Boolean, single: Boolean, choose: () -> Unit) {
+    Row(Modifier.widthIn(min = 110.dp).shadow(if (active) 3.dp else 1.dp, CircleShape,
+            ambientColor = Olive, spotColor = Olive).clip(CircleShape)
+        .background(if (active) Olive else Color.White)
+        .semantics { selected = active }
+        .clickable(enabled = enabled, role = if (single) Role.RadioButton else Role.Checkbox, onClick = choose)
+        .padding(horizontal = if (active) 12.dp else 23.dp, vertical = 13.dp), horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically) {
+        if (active) {
+            Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(text, color = if (active) Color.White else if (enabled) Pine else Color(0xFF919989),
+            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun Wordmark() {
+    Row(Modifier.height(62.dp), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(28.dp)) {
+            val u = size.width / 28
+            drawLine(Pine, Offset(13*u, 23*u), Offset(15*u, 11*u), 2*u)
+            rotate(-44f, Offset(8*u, 14*u)) {
+                drawOval(Pine, Offset(4*u, 7*u), Size(8*u, 14*u))
+            }
+            rotate(43f, Offset(19*u, 9*u)) {
+                drawOval(Olive, Offset(14.5f*u, 1*u), Size(9*u, 16*u))
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text("MORI", fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, color = Pine)
+    }
+}
+
+@Composable
+private fun PaperSprigs() {
+    Canvas(Modifier.fillMaxSize()) {
+        for (side in listOf(1, -1)) {
+            val base = if (side == 1) 0f else size.width
+            val u = 1.dp.toPx()
+            val tint = Olive.copy(alpha = .13f)
+            val foot = Offset(base - side*6*u, size.height)
+            drawLine(tint, foot, foot + Offset(side*48*u, -125*u), u)
+            for (i in 0..6) {
+                val x = if (i % 2 == 0) 1 else -1
+                val p = foot + Offset(side*(i*6 + 7 + x*10)*u, -(i*16 + 30)*u)
+                rotate(side*(18f + 38f*x), p) {
+                    drawOval(tint, p - Offset(7*u, 19*u), Size(14*u, 38*u))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeCircle(name: String, modifier: Modifier, realMode: Boolean) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        BoxWithConstraints(Modifier.widthIn(max = 430.dp).fillMaxWidth().aspectRatio(1f),
+            contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(Brush.radialGradient(listOf(Color.White, Mist.copy(alpha = .45f), Color.Transparent),
+                    radius = size.minDimension / 2))
+            }
+            val r = maxWidth * .42f
+            islandIds.forEachIndexed { i, id ->
+                val angle = 2 * PI * i / islandIds.size - PI / 2
+                AnimalArt(id, Modifier.offset(x = r * cos(angle).toFloat(), y = r * sin(angle).toFloat())
+                    .size(maxWidth * .155f))
+            }
+            Text(name, Modifier.fillMaxWidth(.61f).semantics { heading() }, fontWeight = FontWeight.Bold,
+                fontSize = when { name.length <= 6 -> 34.sp; name.length <= 12 -> 26.sp; else -> 18.sp },
+                textAlign = TextAlign.Center, color = Pine, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(28.dp))
+        Text("HELLO MORI！", color = Pine, fontWeight = FontWeight.Bold, fontSize = 32.sp,
+            letterSpacing = 1.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(12.dp))
+        Text(if (realMode) "继续后，第 5 至 16 题中你愿意分享的回答将保存到服务端的心理日记里。"
+            else "选两位岛民，一起开启岛上的生活吧。", fontSize = 15.sp,
+            textAlign = TextAlign.Center, color = Sage, modifier = Modifier.padding(horizontal = 18.dp))
+    }
+}

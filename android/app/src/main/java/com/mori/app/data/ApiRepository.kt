@@ -266,13 +266,16 @@ class ApiRepository(
         answers.financialPressure?.let { body.put("financial_pressure", it) }
         return when (val r = request("POST", "/v1/onboarding", body.toString())) {
             is HttpOutcome.Body -> {
-                // R9-01：用户编辑后的第一章正文经业务接口保存（PATCH /v1/diaries/{id}）。
-                // draft 是用户在确认页看到的最终正文（可能编辑过，也可能留白），原样回写；
-                // 留白时写入空串，不冒充服务端默认稿。
-                val response = JSONObject(r.text)
-                response.optJSONObject("draft")?.optString("id")?.takeIf { it.isNotBlank() }?.let { diaryId ->
+                // 问卷实际回答写入第一章。未作答时也清空服务端占位内容。
+                val diaryId = runCatching { JSONObject(r.text).optJSONObject("draft")?.optString("id") }
+                    .getOrNull()?.takeIf { it.isNotBlank() }
+                if (diaryId == null && draft.isNotBlank()) {
+                    return ServiceResult.Err(ServiceResult.Err.Kind.PARSE, "缺少心理日记编号，第一章未保存")
+                }
+                if (diaryId != null) {
                     val patch = JSONObject().put("body", draft).put("status", "confirmed")
-                    request("PATCH", "/v1/diaries/$diaryId", patch.toString())
+                    val saved = request("PATCH", "/v1/diaries/$diaryId", patch.toString())
+                    if (saved is HttpOutcome.Failure) return ServiceResult.Err(saved.kind, saved.message)
                 }
                 when (val account = getAccount()) {
                     is ServiceResult.Err -> account

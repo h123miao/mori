@@ -4,6 +4,7 @@
 
     <!-- 真实业务服务 8000 需要网络 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 语音录制（听写确认后发送） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -27,8 +28,10 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/session_backup"
+        android:dataExtractionRules="@xml/session_extraction"
         android:icon="@mipmap/ic_launcher"
-        android:label="MORI"
+        android:label="${moriLabel}"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/MoriTheme"

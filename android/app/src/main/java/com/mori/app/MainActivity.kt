@@ -155,6 +155,7 @@ private fun MoriApp(container: AppContainer) {
             repo.completeOnboarding(req.name, req.skipped, req.draft)
             // 第 06 轮：Demo 也保存结构化答案（未答项留空），与真实模式同一数据形态
             repo.submitOnboardingAnswers(req.answers)
+            container.store.saveWelcomeProfile(source, container.store.demoUserId, req.answers)
             container.store.displayName = req.name
             ui = SessionUi.Ready(container.store.demoUserId, req.name)
             return
@@ -182,6 +183,7 @@ private fun MoriApp(container: AppContainer) {
                 when (done) {
                     is ServiceResult.Ok -> {
                         val acc = done.data.copy(token = created.data.token)
+                        container.store.saveWelcomeProfile(source, acc.userId, req.answers)
                         container.saveApiAccount(acc)
                         ui = SessionUi.Ready(acc.userId, acc.displayName.ifBlank { req.name })
                     }
@@ -347,6 +349,7 @@ private fun MoriApp(container: AppContainer) {
                             3 -> IslandScreen(repo, accountId, false, {tab=0}, {chatMode=it}, {residentTarget=it;tab=1})
                             4 -> ProfileScreen(
                                 accountName = state.name,
+                                localProfile = container.store.welcomeProfile(source, accountId),
                                 onOpenReport = { period, scope -> reportPeriod = period; reportScope = scope },
                                 onOpenSourceSwitch = { showSourceSwitch = true },
                                 dataSource = source,

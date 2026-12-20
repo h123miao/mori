@@ -30,6 +30,20 @@ class SessionStore(context: Context) : DemoPersistence {
         get() = prefs.getString("display_name", "MORI 用户") ?: "MORI 用户"
         set(v) = prefs.edit().putString("display_name", v).apply()
 
+    fun saveWelcomeProfile(source: DataSource, userId: String, answers: OnboardingAnswers) {
+        val key = if (source == DataSource.API) "api.welcome" else "demo.welcome"
+        prefs.edit().putString("$key.owner", userId)
+            .putString("$key.birthday", answers.localBirthday)
+            .putString("$key.gender", answers.localGender).apply()
+    }
+
+    fun welcomeProfile(source: DataSource, userId: String): String {
+        val key = if (source == DataSource.API) "api.welcome" else "demo.welcome"
+        if (prefs.getString("$key.owner", null) != userId) return ""
+        return listOf("gender", "birthday").mapNotNull { prefs.getString("$key.$it", null) }
+            .filter(String::isNotBlank).joinToString("  ·  ")
+    }
+
     // ---- Demo 命名空间 ----
     var demoUserId: String
         get() = prefs.getString("demo.user_id", DEMO_USER_ID) ?: DEMO_USER_ID
@@ -111,6 +125,7 @@ class SessionStore(context: Context) : DemoPersistence {
     /** 只清 API 认证态（退出登录 / 401 / 切源到 API 前重置） */
     fun clearApiAuth() {
         prefs.edit()
+            .remove("api.welcome.owner").remove("api.welcome.birthday").remove("api.welcome.gender")
             .remove("api.token").remove("api.user_id")
             .remove("api.onboarding_complete").remove("api.display_name")
             .apply()
@@ -119,6 +134,7 @@ class SessionStore(context: Context) : DemoPersistence {
     /** 只清 Demo 进度（用于「重置演示数据」） */
     fun clearDemoProgress() {
         prefs.edit()
+            .remove("demo.welcome.owner").remove("demo.welcome.birthday").remove("demo.welcome.gender")
             .remove("demo.onboarding_complete").remove("demo.onboarding_skipped")
             .remove("demo.pair").remove("demo.first_chapter").remove("demo.conversations").remove("demo.tasks").remove("demo.journal")
             .apply()

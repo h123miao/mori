@@ -12,8 +12,11 @@ android {
         applicationId = "com.mori.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.3.1-r12-test"
+        versionCode = 13
+        versionName = "0.3.2-welcome"
+        val trial = providers.gradleProperty("welcomeTrial").orNull == "true"
+        if (trial) applicationIdSuffix = ".welcome"
+        manifestPlaceholders["moriLabel"] = if (trial) "MORI · 初见" else "MORI"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }

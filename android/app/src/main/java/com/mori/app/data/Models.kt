@@ -299,7 +299,10 @@ data class OnboardingAnswers(
     val heightCm: Double? = null,
     val weightKg: Double? = null,
     val sleepNote: String? = null,
-    val activityNote: String? = null
+    val activityNote: String? = null,
+    // Neither field is serialized to the service or the conversation context.
+    val localBirthday: String = "",
+    val localGender: String = ""
 )
 
 /**

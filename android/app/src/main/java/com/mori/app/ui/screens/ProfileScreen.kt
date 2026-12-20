@@ -78,6 +78,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun ProfileScreen(
+    localProfile: String,
     accountName: String,
     accountId: String,
     repo: MoriRepository,
@@ -103,6 +104,7 @@ fun ProfileScreen(
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(accountName, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    if (localProfile.isNotEmpty()) Text(localProfile, fontSize = 13.sp, color = MutedInk)
                     Text("account_id: $accountId", fontSize = 11.sp, color = MutedInk)
                 }
             }

@@ -104,7 +104,7 @@ class Round6Test {
         s.route("/v1/topics") { 200 to """{"items":[]}""" }
         s.route("/v1/topics/topic-1/not-interested") { 200 to """{"ok":true}""" }
         s.route("/v1/session") { 200 to """{"user_id":"u-1","display_name":"x","token":"tok","onboarding_complete":true}""" }
-        s.route("/v1/onboarding") { 200 to """{"ok":true}""" }
+        s.route("/v1/onboarding") { 200 to """{"draft":{"id":"d-1","status":"draft"}}""" }
         s.route("/v1/account") { 200 to """{"user_id":"u-1","display_name":"x","onboarding_complete":true,"token":"t"}""" }
         s.route("/v1/diaries/d-1") { 200 to """{"id":"d-1","kind":"psychological","origin":"user","title":"T","body":"B","day":"2026-12-12","status":"confirmed","readonly":false,"use_in_chat":true}""" }
         s.route("/v1/companions/physical/book") { 200 to """{"role":"physical","status":"generating","progress":45,"chapters":[],"max_age":30}""" }

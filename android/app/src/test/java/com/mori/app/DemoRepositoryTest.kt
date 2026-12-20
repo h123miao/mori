@@ -202,6 +202,13 @@ class DemoRepositoryTest {
         s.route("/v1/onboarding") {
             200 to """{"draft":{"id":"draft-1","status":"draft"}}"""
         }
+        s.route("/v1/diaries/draft-1") { headers ->
+            if (headers["authorization"] == "Bearer tok-abc") {
+                200 to """{"id":"draft-1","status":"confirmed"}"""
+            } else {
+                401 to """{"error":{"message":"unauthorized"}}"""
+            }
+        }
         s.route("/v1/reports/daily") {
             200 to """{"period":"daily","scope":"physical","start_date":"2026-12-11","end_date":"2026-12-11",
                 "sections":[{"id":"metrics","title":"基础生理状况","rows":[{"label":"睡眠","value":"7h","source":"wearable"},{"label":"血氧","value":null,"source":"wearable"}]}],
@@ -225,6 +232,22 @@ class DemoRepositoryTest {
         assertEquals(created.data.userId, onboarded.data.userId)
         assertEquals(created.data.token, onboarded.data.token)
         assertTrue(onboarded.data.onboardingComplete)
+    }
+
+    @Test
+    fun missingDiaryIdCannotDropTheAnswers() = runBlocking {
+        server!!.route("/v1/onboarding") { 200 to """{"ok":true}""" }
+        val repo = ApiRepository(baseUrl)
+        repo.createSession("mori", "Asia/Shanghai")
+        assertTrue(repo.completeOnboarding("mori", false, "第一章") is ServiceResult.Err)
+    }
+
+    @Test
+    fun onboardingDoesNotHideDiarySaveFailure() = runBlocking {
+        server!!.route("/v1/diaries/draft-1") { 500 to """{"error":{"message":"save failed"}}""" }
+        val repo = ApiRepository(baseUrl)
+        repo.createSession("mori", "Asia/Shanghai")
+        assertTrue(repo.completeOnboarding("mori", false, "第一章") is ServiceResult.Err)
     }
 
     @Test

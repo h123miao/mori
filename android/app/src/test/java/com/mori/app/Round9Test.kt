@@ -69,6 +69,18 @@ class Round9Test {
     }
 
     @Test
+    fun welcomeProfileIsNeverInTheSessionOrDiaryRequests() = runBlocking {
+        val repo = ApiRepository(baseUrl, "tok")
+        repo.createSession("x", "Asia/Shanghai")
+        val answers = OnboardingAnswers(localBirthday = "2001-10-10", localGender = "女", interests = listOf("写作"))
+        val saved = repo.completeOnboardingWithAnswers(answers, "x", "写作")
+        assertTrue(saved is ServiceResult.Ok)
+        val bodies = server!!.seenBodies.joinToString()
+        assertTrue(bodies.contains("写作"))
+        assertFalse(bodies.contains("女") || bodies.contains("2001-10-10"))
+    }
+
+    @Test
     fun api_onboarding_patchesEditedFirstChapterBack() = runBlocking {
         val repo = ApiRepository(baseUrl, "tok")
         repo.createSession("x", "Asia/Shanghai")

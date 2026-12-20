@@ -215,6 +215,8 @@ class DemoRepository(private val store: DemoPersistence? = null) : MoriRepositor
     override suspend fun completeOnboarding(displayName: String, skipped: Boolean, draft: String): ServiceResult.Ok<Account> {
         onboardingSkipped = skipped
         draftText = draft
+        val index = _diaries.indexOfFirst { it.id == "d-first-chapter" }
+        if (index >= 0 && draft.isNotBlank()) _diaries[index] = _diaries[index].copy(body = draft)
         account = account.copy(displayName = displayName, onboardingComplete = true)
         store?.apply {
             onboarded = true
