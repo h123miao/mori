@@ -113,6 +113,7 @@ private fun MoriApp(container: AppContainer) {
     var job by remember(revision, source) { mutableStateOf<Job?>(null) }
 
     var showSourceSwitch by remember { mutableStateOf(false) }
+    var residentTarget by remember(revision) { mutableStateOf<String?>(null) }
     var tab by remember(revision) { mutableIntStateOf(0) }
     var chatMode by remember { mutableStateOf<String?>(null) }
     var journalTarget by remember { mutableStateOf<com.mori.app.data.JournalEntry?>(null) }
@@ -279,7 +280,7 @@ private fun MoriApp(container: AppContainer) {
             } else if(selected==false){
                 ChoosePair(repo) { selected=true }
             } else if (chatMode=="watch") {
-                IslandScreen(repo,accountId,true,{chatMode=null},{chatMode=it},{chatMode=null; tab=1})
+                IslandScreen(repo,accountId,true,{chatMode=null},{chatMode=it},{residentTarget=it;chatMode=null; tab=1})
             } else if (chatMode != null) {
                 ChatScreen(
                     repo = repo,
@@ -341,9 +342,9 @@ private fun MoriApp(container: AppContainer) {
                                 onConfirmTask = { confirmTask(it) },
                                 dataSource = source
                             )
-                            1 -> ExploreScreen(repo)
+                            1 -> ExploreScreen(repo,"$source-$accountId",residentTarget){residentTarget=null}
                             2 -> DiaryScreen("$source-$accountId",repo, journalTarget, onConsumed = { journalTarget = null }, onOpenChat = { chatMode = it })
-                            3 -> IslandScreen(repo, accountId, false, {tab=0}, {chatMode=it}, {tab=1})
+                            3 -> IslandScreen(repo, accountId, false, {tab=0}, {chatMode=it}, {residentTarget=it;tab=1})
                             4 -> ProfileScreen(
                                 accountName = state.name,
                                 onOpenReport = { period, scope -> reportPeriod = period; reportScope = scope },

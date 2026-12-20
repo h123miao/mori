@@ -60,3 +60,14 @@ dependencies {
 tasks.withType<Test>().configureEach {
     jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
 }
+
+// Reuse only the reviewed public cast, without packaging preview JavaScript or private notes.
+val residentAssets = layout.buildDirectory.dir("generated/moriResidents")
+val exportResidents = tasks.register<Copy>("exportResidents") {
+    from(rootProject.file("islandPreview/src/main/assets/cast.js"))
+    into(residentAssets)
+    rename { "resident_profiles.json" }
+    filter { line: String -> line.removePrefix("const cast=").removeSuffix(";") }
+}
+android.sourceSets.getByName("main").assets.srcDir(residentAssets)
+tasks.named("preBuild").configure { dependsOn(exportResidents) }

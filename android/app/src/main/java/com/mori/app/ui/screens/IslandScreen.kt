@@ -69,7 +69,7 @@ internal fun Block(title:String,body:@Composable ColumnScope.()->Unit){
 
 @Composable
 fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->Unit,
-                 chat:(String)->Unit, explore:()->Unit){
+                 chat:(String)->Unit, explore:(String)->Unit){
     var day by remember { mutableStateOf(Clock.today()) }
     var live by remember { mutableStateOf(true) }
     var time by remember { mutableStateOf(Clock.nowTime()) }
@@ -175,11 +175,12 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
                     Text("住在 ${resident.region} · ${addresses.getOrNull(n) ?: "林间客舍"}")
                     Tag("去找我  ·  ${districts[data.locations[id] ?: 4]}  ›"){locate(id)}
                 }
+                if(id in islandIds) Tag("居民手册 · 人生之书"){explore(id)}
                 if(buddy!=null){
                     Block(if(buddy.role=="physical")"我的生理搭子" else "我的心理搭子"){
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             Tag("聊天",true){chat(buddy.role)}
-                            Tag("人生书"){explore()}
+
                             Tag("日记"){reading=data.diaries[id]?.ifBlank{null} ?: "今天还没有写下故事。"}
                             Tag("轨迹"){profile=null;reading=null;region=null;focus=null;who=id;enlarged=true}
                         }
@@ -250,7 +251,7 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
                 }
                 Column(Modifier.padding(horizontal=14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(watch)"岛上的对话" else if(live)"今日足迹" else "这天的足迹",Modifier.weight(1f),fontSize=19.sp,fontWeight=FontWeight.Bold,color=DeepGreen)
+                        Text(if(watch)"岛上的对话" else "全岛足迹",Modifier.weight(1f),fontSize=19.sp,fontWeight=FontWeight.Bold,color=DeepGreen)
                         if(!enlarged) Tag("▷  轨迹回放"){enlarged=true}
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -259,6 +260,8 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
                         if(!live) Tag("后一天 ›"){changeDate(Clock.nextDay(day))}
                         Tag("今天",live){changeDate(Clock.today())}
                     }
+                    if(!watch) IslandEncounters(data,members){open(it)}
+                    if(!watch) Text("搭子行程",fontWeight=FontWeight.Bold,color=DeepGreen)
                     if(watch) SpeechControls(playback,false){playback.queue(list.flatMap{it.lines}.map{it.actor to it.text})}
                     if(watch)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         listOf("全部","关于我","岛上生活","好友来访").forEach { f -> Tag(f,filter==f){filter=f} }

@@ -215,6 +215,11 @@ private fun JournalRoot(accountKey: String, repo: MoriRepository, target: Journa
                 }
             }
         }
+        if (nb.id=="physical") {
+            var showMeals by remember { mutableStateOf(false) }
+            TextButton(onClick={showMeals=!showMeals}) {Text(if(showMeals)"收起饮食记录" else "饮食与饮水记录")}
+            if(showMeals) MealHistory(repo)
+        }
         DateStepper("${month.year}年${month.monthValue}月", { month = month.minusMonths(1) },
             { month = month.plusMonths(1) }, { month = YearMonth.from(today) })
         error?.takeUnless { animals }?.let {

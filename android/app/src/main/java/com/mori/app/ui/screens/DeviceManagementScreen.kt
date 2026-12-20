@@ -128,7 +128,7 @@ fun DeviceManagementScreen(
             MiFitnessPanel(repo) { refresh() }
         }
 
-        SectionCard("搭子数据访问权限") {
+        if(conn?.status=="connected") SectionCard("搭子数据访问权限") {
             val phys = conn?.physicalAccess ?: true
             val psych = conn?.psychologicalAccess ?: true
             ToggleRow("生理搭子可读", phys) { enabled ->

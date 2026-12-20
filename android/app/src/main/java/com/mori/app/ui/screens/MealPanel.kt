@@ -203,3 +203,28 @@ private fun MealForm(repo:MoriRepository,close:()->Unit,send:(String)->Unit) {
         Text(info)
     }
 }
+
+@Composable
+internal fun MealHistory(repo:MoriRepository) {
+    if(repo !is ApiRepository) {Text("请切换至真实服务查看已保存的饮食"); return}
+    val today=LocalDate.now(ZoneId.of("Asia/Shanghai"))
+    var day by remember {mutableStateOf(today)}
+    var lines by remember(day){mutableStateOf("正在读取…")}
+    LaunchedEffect(day,repo){
+        lines=when(val r=repo.mealLog(day.toString())){
+            is ServiceResult.Err -> r.message
+            is ServiceResult.Ok -> {
+                val a=r.data.getJSONArray("items")
+                (0 until a.length()).joinToString("\n"){ i->
+                    val row=a.getJSONObject(i)
+                    val kcal=row.optJSONObject("nutrients")?.optString("kcal")
+                    row.getString("slot")+" · "+row.getString("name")+" "+row.getString("amount")+
+                        (if(row.getString("slot")=="饮水") " ml" else " g")+
+                        (if(kcal==null) "" else " · $kcal kcal"+if(row.optBoolean("estimated"))"（估算）" else "")
+                }.ifBlank{"当天暂无记录"}
+            }
+        }
+    }
+    DateStepper(day.toString(),{day=day.minusDays(1)},if(day<today)({day=day.plusDays(1)}) else null,{day=today})
+    Text(lines)
+}

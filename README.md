@@ -1,8 +1,8 @@
 # 双栖 MORI
 
-新增 [第十二轮森屿岛前端预览](android/islandPreview/README.md)，独立构建，仅含公开节点草案与示例交互。
+当前为第十二轮整合测试版，安卓版本 `0.3.1-r12-test`。请将安卓与两个服务同步升级。见[第十二轮验收、复现步骤与限制](ROUND12.md)。
 
-当前为第十一轮整合测试版，安卓版本 `0.3.0-r11-test`，业务 API 1.8.0。请将安卓与两个服务同步升级。详见[本轮验收记录](ROUND11.md)。
+主应用的探索包含居民手册、关系和时光。相遇记录在小家 → 全岛足迹下方。保留新版日记。[独立预览](android/islandPreview/README.md)仅用于设计参考。
 
 在 Python 3.12 环境中安装两个 requirements.txt 之后，可以直接运行 `python services/start_round11.py`。它启动本机双服务和公开 RSS 刷新。已有环境变量 DEEPSEEK_API_KEY 时，未单独指定模型的两位搭子使用 DeepSeek。无密钥时聊天使用演示模式。建议在开发机用 USB 执行 `adb reverse tcp:8000 tcp:8000`，在「我的 → 数据源」中填写 `http://127.0.0.1:8000`。服务不直接对外网开放。
 
