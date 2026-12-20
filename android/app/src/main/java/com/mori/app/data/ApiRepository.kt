@@ -611,7 +611,7 @@ class ApiRepository(
 
     override suspend fun editJournal(entry: JournalEntry): ServiceResult<JournalEntry> =
         if(entry.id.startsWith("new-")) servicePost("/v1/journal/entries", entry.editJson()
-            .put("day",entry.day).put("request_id",entry.id).toString()) { it.toJournalEntry() }
+            .put("day",entry.day).put("role", entry.role).put("request_id",entry.id).toString()) { it.toJournalEntry() }
         else serviceWrite("PATCH", "/v1/journal/entries/${entry.id}", entry.editJson().toString()) { it.toJournalEntry() }
 
     override suspend fun planFromTodo(entryId: String, todoId: String): ServiceResult<TodoPlan> =

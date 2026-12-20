@@ -18,6 +18,16 @@ data class JournalEntry(
     val modeUsed: String
 )
 
+// Old theme IDs describe paper styles, not ownership. Unassigned chat pages follow their own role.
+internal fun JournalEntry.notebookId(assigned: Map<String, String>, custom: List<CustomNotebookSpec>): String {
+    val book = assigned[id]
+    return when {
+        book == "physical" || book == "psychological" -> book
+        book != null && custom.any { it.id == book } -> book
+        else -> role
+    }
+}
+
 data class JournalMonth(val entries: List<JournalEntry>, val categories: List<JournalCategory>)
 
 /** 手账待办转计划的返回结果：task 为生成的短期任务，created 标识是否为本次新建。 */

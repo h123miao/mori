@@ -99,7 +99,7 @@ fun ChatScreen(
     mode: String,
     onBack: () -> Unit,
     onConfirmTask: (String) -> Unit,
-    onOpenJournal: (String) -> Unit = {},
+    onOpenJournal: (com.mori.app.data.JournalEntry) -> Unit = {},
     onStatus: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -419,7 +419,7 @@ fun ChatScreen(
                             when (val result = repo.generateJournal(accountId, mode, anchor)) {
                                 is ServiceResult.Ok -> {
                                     journalAnchor = null
-                                    onOpenJournal(result.data.day)
+                                    onOpenJournal(result.data)
                                 }
                                 is ServiceResult.Err -> journalError = result.message
                             }

@@ -211,6 +211,7 @@ def generate(payload: JournalGenerate, user=Depends(current_user)):
 
 
 class ManualEntry(JournalEdit):
+    role: ROLE = "psychological"
     day: date
     request_id: str = Field(pattern=r"^[a-zA-Z0-9-]{1,64}$")
 
@@ -229,14 +230,14 @@ def create_entry(payload: ManualEntry, user=Depends(current_user)):
         anchor = "manual-" + payload.request_id
         inserted = conn.execute(
             "INSERT INTO journal_entries(id,user_id,day,role,anchor_id,summary,feelings,todos_json,companion_message,mode_used) "
-            "VALUES(?,?,?,'psychological',?,?,?,?, '', 'manual') ON CONFLICT(user_id,role,anchor_id) DO NOTHING",
-            (store.new_id("journal"), uid, payload.day.isoformat(), anchor, payload.summary, payload.feelings,
+            "VALUES(?,?,?,?,?,?,?,?, '', 'manual') ON CONFLICT(user_id,role,anchor_id) DO NOTHING",
+            (store.new_id("journal"), uid, payload.day.isoformat(), payload.role, anchor, payload.summary, payload.feelings,
              json.dumps([t.model_dump() for t in payload.todos], ensure_ascii=False)))
         if inserted.rowcount:
             store.bump_version(uid, conn)
         return _entry(conn.execute(
-            "SELECT * FROM journal_entries WHERE user_id=? AND role='psychological' AND anchor_id=?",
-            (uid, anchor)).fetchone())
+            "SELECT * FROM journal_entries WHERE user_id=? AND role=? AND anchor_id=?",
+            (uid, payload.role, anchor)).fetchone())
 
 
 @router.patch("/entries/{entry_id}", response_model=JournalEntry)
