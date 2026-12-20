@@ -98,7 +98,8 @@ data class Topic(
     val interested: Boolean = false,
     val reason: String? = null,
     val sourceStatus: String = "ok",
-    val sourceKind: String = "example"
+    val sourceKind: String = "example",
+    val category: String = ""   // 第 13 轮：领域分类（热搜/热梗/知识/科技/娱乐/生活/资讯）
 )
 
 data class Companion(
@@ -311,13 +312,93 @@ data class WearableRecord(
     val metricKey: String,
     val value: String,
     val unit: String = "",
-    val source: String = "demo",
+    val source: String = "demo",          // wearable | manual | demo
     val sourceName: String = "示例数据",
-    val externalId: String? = null
+    val externalId: String? = null,
+    // 第 12 轮：来源溯源字段。缺失（value 为 null/空）与 0 严格区分；dataKind=missing 表示设备未返回。
+    val collectedAt: String? = null,
+    val timezone: String? = null,
+    val authorizationScope: String? = null,
+    val dataType: String? = null,
+    val dataKind: String = "observed"     // observed | missing | demo
 )
 
 /** 穿戴导入结果，对齐 WearableImportOut */
 data class WearableImportResult(val accepted: Int, val updated: Int, val unchanged: Int)
+
+/** 第 12 轮：华为运动健康连接状态，对齐 HealthConnectionOut */
+data class HealthConnection(
+    val status: String = "unbound",        // unbound | connected | revoked
+    val provider: String = "none",         // none | health_connect | huawei_health_kit
+    val sourceName: String? = null,
+    val externalAccount: String? = null,
+    val authorizedScopes: List<String> = emptyList(),
+    val physicalAccess: Boolean = true,
+    val psychologicalAccess: Boolean = true,
+    val lastSyncAt: String? = null,
+    val lastSyncStatus: String? = null,
+    val revokedAt: String? = null,
+    val canReadPhysical: Boolean = false,
+    val canReadPsychological: Boolean = false,
+    val note: String? = null
+)
+
+/** 第 12 轮：官方开放能力清单项，对齐 HealthMetricCapability */
+data class HealthCapability(
+    val metricKey: String,
+    val label: String,
+    val scope: String,
+    val unit: String,
+    val openLevel: String,
+    val huaweiSupport: String,
+    val huaweiDataType: String,
+    val manualEntryAllowed: Boolean
+)
+
+/** 第 12 轮：同步运行溯源，对齐 HealthSyncRunOut */
+data class HealthSyncRun(
+    val id: String,
+    val status: String,
+    val accepted: Int,
+    val updated: Int,
+    val unchanged: Int,
+    val mode: String,
+    val createdAt: String,
+    val note: String? = null
+)
+
+/** 第 12 轮：可读取的健康观测，对齐 HealthObservationOut */
+data class HealthObservation(
+    val day: String,
+    val metricKey: String,
+    val label: String,
+    val value: String?,
+    val unit: String,
+    val source: String,
+    val sourceName: String?,
+    val dataKind: String,                  // observed | missing | demo
+    val collectedAt: String? = null
+)
+
+/** 第 12 轮：健康数据同步结果，对齐 HealthSyncOut */
+data class HealthSyncResult(
+    val ok: Boolean,
+    val reason: String? = null,
+    val runId: String? = null,
+    val accepted: Int = 0,
+    val updated: Int = 0,
+    val unchanged: Int = 0,
+    val status: String? = null
+)
+
+/** 第 12 轮：任务确认线索，仅作提醒，不据此断言完成/情绪/疾病 */
+data class ExamPrompt(
+    val eligible: Boolean,
+    val reason: String? = null,
+    val suggestedQuestion: String? = null,
+    val signals: List<String> = emptyList(),
+    val taskId: String? = null
+)
 
 /** 提醒事件，对齐 ReminderOut / ReminderEventOut */
 data class Reminder(

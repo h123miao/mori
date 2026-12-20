@@ -13,7 +13,7 @@ import hashlib
 import json
 from typing import Any
 
-from . import store
+from . import health, store
 
 # 每种场景允许消费的授权受众。私聊只能消费本搭子（self）与明确授权给另一搭子的摘要。
 MODE_AUDIENCES: dict[str, tuple[str, ...]] = {
@@ -134,8 +134,22 @@ def assemble(
     )
     background: list[dict[str, Any]] = []
     if share_summary and mode in ("physical", "psychological"):
+        # 第 12 轮：健康读数必须经绑定连接 + 该搭子访问权限 + 指标授权范围三重判断。
+        # 撤销授权 / 关闭该搭子权限后立即不进入上下文，缺失值（value=None）也不作为读数。
+        # 兼容既有行为：上下文读取当天全部可引用读数（不按 scope 过滤），由授权与审计控制可见性。
+        conn = health.get_connection(user_id)
         for rec in store.list_wearables(user_id, today, today):
-            if not can_reference_wearable(rec):
+            if rec.get("source") not in ("wearable", "manual"):
+                continue
+            key = health.canonical_key(rec["metric_key"])
+            if conn is not None:
+                if not health.can_access(user_id, rec_scope := health.METRIC_CATALOG.get(key, {}).get("scope", "physical")):
+                    continue
+                if not health.authorized_for(user_id, key):
+                    continue
+            elif not can_reference_wearable(rec):
+                continue
+            if health.is_missing(rec.get("value")):
                 continue
             background.append({
                 "metric_key": rec["metric_key"], "value": rec.get("value"),
@@ -145,6 +159,7 @@ def assemble(
                 "data_type": rec.get("data_type"),
                 "collected_at": rec.get("collected_at"),
                 "timezone": rec.get("timezone"),
+                "is_hint_only": True,  # 健康指标只作提醒线索，不作结论
             })
 
     only_target = [p for p in personas if p["role"] == mode] if mode in ("physical", "psychological") else personas

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,7 @@ import com.mori.app.ui.theme.Cream
 import com.mori.app.ui.theme.CreamCard
 import com.mori.app.ui.theme.DeepGreen
 import com.mori.app.ui.theme.Ink
+import com.mori.app.ui.theme.LeafGreen
 import com.mori.app.ui.theme.LineColor
 import com.mori.app.ui.theme.MintText
 import com.mori.app.ui.theme.MutedInk
@@ -75,6 +77,7 @@ fun HomeScreen(
     var tasks by remember { mutableStateOf<List<Task>>(emptyList()) }
     var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
     var hiddenTopics by remember { mutableStateOf(setOf<String>()) }
+    var selectedCategory by remember { mutableStateOf("全部") }
     var refresh by remember { mutableIntStateOf(0) }
     var taskError by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
@@ -109,8 +112,10 @@ fun HomeScreen(
         HomePair(buddies,openIsland,onOpenChat)
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ChatEntry("生理私聊", (buddies.firstOrNull()?.name ?: "")+" · 运动饮食", DeepGreen, PaleGreen, "physical", onOpenChat, Modifier.weight(1f))
-            ChatEntry("心理私聊", (buddies.getOrNull(1)?.name ?: "")+" · 倾诉倾听", WarmOrange, PaleOrange, "psychological", onOpenChat, Modifier.weight(1f))
+            ChatEntry("生理私聊", (buddies.firstOrNull()?.name ?: "")+" · 运动饮食", DeepGreen, PaleGreen, "physical", onOpenChat, Modifier.weight(1f),
+                buddies.firstOrNull{it.role=="physical"}?.animalId)
+            ChatEntry("心理私聊", (buddies.getOrNull(1)?.name ?: "")+" · 倾诉倾听", WarmOrange, PaleOrange, "psychological", onOpenChat, Modifier.weight(1f),
+                buddies.firstOrNull{it.role=="psychological"}?.animalId)
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -145,10 +150,48 @@ fun HomeScreen(
         }
 
         SectionTitle("热点精选")
-        Spacer(Modifier.height(12.dp))
-        topics.filter { it.id !in hiddenTopics }.sortedByDescending { it.publishedAt }.sortedBy { it.demo }.forEach { topic ->
+        Spacer(Modifier.height(6.dp))
+        // 第 13 轮：领域分类筛选，来源跨度从知识到热梗/热搜/娱乐明星。
+        val categories = listOf("全部", "热搜", "热梗", "知识", "科技", "娱乐", "生活", "资讯")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            categories.forEach { cat ->
+                val active = cat == selectedCategory
+                Text(cat, fontSize = 12.sp,
+                    color = if (active) Color.White else MintText,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                        .background(if (active) DeepGreen else PaleGreen)
+                        .clickable { selectedCategory = cat }
+                        .padding(horizontal = 14.dp, vertical = 6.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val visibleTopics = topics.filter { it.id !in hiddenTopics }
+            .filter { selectedCategory == "全部" || it.category == selectedCategory }
+            .sortedByDescending { it.publishedAt }.sortedBy { it.demo }
+        if (visibleTopics.isEmpty()) {
+            Text("这一类还没有新热点，换个分类看看吧。", fontSize = 12.sp, color = MutedInk)
+            Spacer(Modifier.height(8.dp))
+        }
+        visibleTopics.forEach { topic ->
             Column(Modifier.fillMaxWidth().clickable { article=topic }.clip(RoundedCornerShape(14.dp)).background(CreamCard)
                 .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 领域徽标：让知识/热梗/热搜等来源跨度一眼可见。
+                    if (topic.category.isNotBlank()) {
+                        Text(topic.category, fontSize = 10.sp, color = Color.White,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(LeafGreen)
+                                .padding(horizontal = 8.dp, vertical = 3.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(topic.sourceName, fontSize = 11.sp, color = MintText)
+                    if (topic.sourceKind == "real") {
+                        Spacer(Modifier.width(4.dp))
+                        Text("· 实时榜单", fontSize = 10.sp, color = WarmOrange)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(topic.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                 Spacer(Modifier.height(4.dp))
                 Text(topic.summary, fontSize = 13.sp, color = MutedInk)
@@ -162,7 +205,7 @@ fun HomeScreen(
                     Text("来源状态：${topic.sourceStatus}（暂不可用 / 限流，稍后重试）", fontSize = 11.sp, color = WarmOrange)
                     Spacer(Modifier.height(4.dp))
                 }
-                Text("来源：${topic.sourceName} · 发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开"}",
+                Text("发布：${topic.publishedAt} · ${if (topic.demo) "示例标识" else "公开来源"}",
                     fontSize = 11.sp, color = MintText)
                 Spacer(Modifier.height(4.dp))
                 Text("阅读详情  ›",fontSize=13.sp,color=DeepGreen)
@@ -191,10 +234,17 @@ fun HomeScreen(
 
 @Composable
 private fun ChatEntry(title: String, subtitle: String, color: Color, bg: Color, mode: String,
-                      onOpen: (String) -> Unit, modifier: Modifier) {
+                      onOpen: (String) -> Unit, modifier: Modifier, animalId: String? = null) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(bg).clickable { onOpen(mode) }.padding(16.dp)) {
         Box(Modifier.size(34.dp).clip(CircleShape).background(color.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Mic, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            // 第 15 轮：生理/心理私聊入口用搭子自己的小动物头像（residents.png 精灵图），
+            // 不再用系统 emoji / 通用麦克风图标；未选择动物时才回退到图标。
+            if (!animalId.isNullOrBlank()) {
+                AnimalArt(animalId, Modifier.size(32.dp).clip(CircleShape).background(CreamCard)
+                    .border(1.dp, color.copy(alpha = 0.45f), CircleShape))
+            } else {
+                Icon(Icons.Default.Mic, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)

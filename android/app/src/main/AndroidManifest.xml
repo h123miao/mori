@@ -10,7 +10,14 @@
     <!-- Health Connect 运行时读权限 -->
     <uses-permission android:name="android.permission.health.READ_STEPS" />
 
-    <!-- Health Connect 可见性 -->
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
         <intent>

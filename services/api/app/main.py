@@ -25,6 +25,7 @@ import threading
 from functools import wraps
 
 from .auth import current_user, fail
+from . import meals
 
 from .store import wearable_window
 from .journal import router as journal_router, is_farewell
@@ -38,12 +39,18 @@ from . import (
     animals,
     clock,
     companion_client,
+    health,
+    hotspots,
     island,
     context as ctx,
     contracts as C,
     reports,
     rss,
     store,
+    longterm_memory,
+    lifebook,
+    personality,
+    island_life,
 )
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
@@ -73,9 +80,13 @@ def story_lock(fn):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.init_db()
+    longterm_memory.initialize()
+    lifebook.initialize()
+    personality.initialize()
+    island_life.initialize()
     scheduler = await island.start()
     try:
-        async with rss.scheduler():
+        async with rss.scheduler(), hotspots.scheduler():
             yield
     finally:
         await island.stop(scheduler)
@@ -84,6 +95,11 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="MORI business API", version=__version__, lifespan=lifespan)
 app.include_router(journal_router, prefix="/v1/journal")
 app.include_router(island.router, prefix="/v1")
+app.include_router(longterm_memory.router, prefix="/v1")
+app.include_router(meals.router, prefix="/v1")
+app.include_router(lifebook.router, prefix="/v1")
+app.include_router(personality.router, prefix="/v1")
+app.include_router(island_life.router, prefix="/v1")
 
 
 @app.exception_handler(HTTPException)
@@ -582,10 +598,23 @@ def chat_turn(
         step_facts = [
             {"id": f"wearable_steps_{index}", "label": f"步数（{record['source_name']}）"[:80],
              "value": f"{record['value']} 步", "source": "wearable", "day": today}
-            for index, record in enumerate(store.list_wearables(user_id, today, today))
-            if ctx.can_reference_wearable(record) and record["metric_key"] == "steps" and record["value"] is not None
+            for index, record in enumerate(health.readable_observations(user_id, "physical", today, today))
+            if not health.is_missing(record.get("value")) and record["metric_key"] == "steps"
         ]
         context_payload = {**context_payload, "facts": [*context_payload["facts"], *step_facts[:20]]}
+
+    # 第 12 轮：健康指标只作提醒线索。任务是否完成必须由用户确认，绝不因心率/压力变化自动完成。
+    exam_prompt = health.exam_completion_hint(user_id, mode, today)
+    if exam_prompt["eligible"]:
+        context_payload = {
+            **context_payload,
+            "gentle_prompt_hint": {
+                "text": exam_prompt["suggested_question"],
+                "signals": exam_prompt["signals"],
+                "task_id": exam_prompt["task_id"],
+                "rule": "仅作提醒线索；需用户明确确认后才可标记任务完成，不据此断言完成/情绪/疾病。",
+            },
+        }
     configs = store.provider_configs(user_id)
     request: dict[str, Any] = {
         "mode": mode,
@@ -677,6 +706,8 @@ def chat_turn(
         "goal_suggestions": goal_suggestions,
         "reminder_prompts": reminder_prompts,
         "context_diagnostic": ctx.diagnostic(),
+        # 健康线索：仅提示"可以问一句"，任务完成仍走 /v1/tasks/{id}/confirm 由用户确认。
+        "exam_prompt": exam_prompt if exam_prompt["eligible"] else None,
     }
     store.save_turn_response(user_id, payload.request_id, mode, response)
     return response
@@ -976,6 +1007,168 @@ def import_wearables(
         records.append(rec.model_dump())
     accepted, updated, unchanged = store.import_wearables(user["user_id"], records)
     return {"accepted": accepted, "updated": updated, "unchanged": unchanged}
+
+
+# ---------- 第十二轮：运动健康真实接入 ----------
+
+def _connection_out(user_id: str) -> dict[str, Any]:
+    conn = health.get_connection(user_id) or {
+        "status": "unbound", "provider": "none", "authorized_scopes": [],
+        "physical_access": True, "psychological_access": True,
+        "source_name": None, "external_account": None, "last_sync_at": None,
+        "last_sync_status": None, "revoked_at": None,
+    }
+    return {
+        **conn,
+        "can_read_physical": health.can_access(user_id, "physical"),
+        "can_read_psychological": health.can_access(user_id, "psychological"),
+        "note": "演示数据不是真实同步；真实读数需健康连接为 connected 且来源可溯源。",
+    }
+
+
+@app.get("/v1/health/capabilities", response_model=C.HealthCapabilityListOut)
+def health_capabilities(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """官方开放能力清单：明确哪些可申请、哪些需派生、哪些需手动补录。"""
+    return {"items": health.catalog_out()}
+
+
+@app.get("/v1/health/connection", response_model=C.HealthConnectionOut)
+def health_connection(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return _connection_out(user["user_id"])
+
+
+@app.post("/v1/health/connect", response_model=C.HealthConnectionOut)
+def health_connect(
+    payload: C.HealthConnectIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """建立绑定并记录授权范围。
+
+    注意：这里只登记"用户已在客户端完成授权"这一事实与范围，不伪造任何读数。
+    真实读数须由客户端读取后通过 /v1/health/sync 提交，并带 external_id/collected_at 溯源。
+    """
+    if not payload.source_name.strip():
+        fail(400, "invalid_source", "source_name 不能为空")
+    if not payload.physical_access and not payload.psychological_access:
+        fail(400, "no_access", "至少需要允许一个搭子访问健康数据")
+    health.upsert_connection(
+        user["user_id"], provider=payload.provider, status="connected",
+        source_name=payload.source_name.strip(), external_account=payload.external_account,
+        authorized_scopes=payload.authorized_scopes,
+        physical_access=payload.physical_access, psychological_access=payload.psychological_access,
+        revoked_at=None, last_sync_status="connected",
+    )
+    return _connection_out(user["user_id"])
+
+
+@app.post("/v1/health/access", response_model=C.HealthConnectionOut)
+def health_access(
+    payload: C.HealthAccessIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """分别控制生理/心理搭子的数据访问权限。"""
+    if payload.physical_access is None and payload.psychological_access is None:
+        fail(400, "no_change", "至少提供一个访问开关")
+    conn = health.get_connection(user["user_id"])
+    if not conn:
+        fail(409, "not_connected", "尚未绑定健康连接")
+    fields: dict[str, Any] = {}
+    if payload.physical_access is not None:
+        fields["physical_access"] = payload.physical_access
+    if payload.psychological_access is not None:
+        fields["psychological_access"] = payload.psychological_access
+    if not fields.get("physical_access", conn["physical_access"]) and not fields.get(
+        "psychological_access", conn["psychological_access"]
+    ):
+        fail(400, "no_access", "至少需要允许一个搭子访问健康数据")
+    health.upsert_connection(user["user_id"], **fields)
+    return _connection_out(user["user_id"])
+
+
+@app.post("/v1/health/revoke", response_model=C.HealthConnectionOut)
+def health_revoke(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """撤销授权：立即拒绝读取，聊天上下文与报告同步排除。"""
+    health.revoke_connection(user["user_id"])
+    return _connection_out(user["user_id"])
+
+
+@app.post("/v1/health/unbind", response_model=C.HealthConnectionOut)
+def health_unbind(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    health.unbind_connection(user["user_id"])
+    return _connection_out(user["user_id"])
+
+
+@app.post("/v1/health/sync", response_model=C.HealthSyncOut)
+def health_sync(
+    payload: C.HealthSyncIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, Any]:
+    """增量/历史补同步。未连接或已撤销时拒绝写入，绝不绕过授权。"""
+    clean = []
+    for rec in payload.records:
+        day = rec.day or health.beijing_day(rec.collected_at, "")
+        clean.append({
+            "day": day, "metric_key": rec.metric_key, "value": rec.value, "unit": rec.unit,
+            "source": rec.source,
+            "source_name": rec.source_name, "external_id": rec.external_id,
+            "collected_at": rec.collected_at, "timezone": rec.timezone,
+            "authorization_scope": rec.authorization_scope, "data_type": rec.data_type,
+            "missing": rec.value is None,
+        })
+    return health.sync_observations(
+        user["user_id"], clean, mode=payload.mode, require_connection=True
+    )
+
+
+@app.get("/v1/health/observations", response_model=C.HealthObservationListOut)
+def health_observations(
+    scope: str = Query(default="physical"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    """按搭子范围读取可访问观测；撤销后返回空列表。缺失记录也会列出并标记 data_kind=missing。"""
+    scope = check_role(scope)
+    today = store.user_today(user)
+    start_s = start or (today - timedelta(days=6)).isoformat()
+    end_s = end or today.isoformat()
+    records = health.readable_observations(user["user_id"], scope, start_s, end_s)
+    out = []
+    for r in records:
+        key = r["metric_key"]
+        out.append({
+            "day": r["day"], "metric_key": key,
+            "label": health.METRIC_CATALOG.get(key, {}).get("label", key),
+            "value": r.get("value"), "unit": r.get("unit") or "",
+            "source": r["source"], "source_name": r.get("source_name"),
+            "data_kind": r.get("data_kind") or "observed",
+            "collected_at": r.get("collected_at"), "timezone": r.get("timezone"),
+            "authorization_scope": r.get("authorization_scope"),
+        })
+    return {"items": out}
+
+
+@app.get("/v1/health/sync-runs", response_model=C.HealthSyncRunListOut)
+def health_sync_runs(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"items": health.list_sync_runs(user["user_id"])}
+
+
+@app.post("/v1/health/data/delete", response_model=C.HealthDeleteOut)
+def health_delete_data(
+    payload: C.HealthDeleteIn, user: dict[str, Any] = Depends(current_user)
+) -> dict[str, int]:
+    """删除已同步数据（可指定指标/日期）。"""
+    if payload.day:
+        check_day(payload.day)
+    deleted = health.delete_synced_data(
+        user["user_id"], metric_key=payload.metric_key, day=payload.day
+    )
+    return {"deleted": deleted}
+
+
+@app.get("/v1/health/exam-prompt", response_model=C.ExamPromptOut)
+def health_exam_prompt(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """任务确认线索：健康指标只提醒，不据此断言完成/情绪/疾病；须用户确认后才可完成任务。"""
+    return health.exam_completion_hint(
+        user["user_id"], "psychological", store.user_today(user).isoformat()
+    )
 
 
 @app.get("/v1/topics")
@@ -1309,6 +1502,12 @@ def purge_memory(user: dict[str, Any] = Depends(current_user)) -> dict[str, int]
     return {"purged": store.purge_expired_memory(user["user_id"])}
 
 
+@app.get("/v1/hotspots/sources", response_model=list[C.HotspotSourceOut])
+def hotspot_sources() -> list[dict[str, Any]]:
+    """热点精选来源能力清单：可用平台 + 明确标注暂不支持的能力（不伪造数据）。"""
+    return hotspots.sources_out()
+
+
 # ---------- 话题候选与示例历史 ----------
 
 @app.post("/v1/topics", response_model=C.TopicItem)
@@ -1541,6 +1740,9 @@ def analyze_meal(
     validate_image(payload.image_base64, payload.image_mime)
     user_id = user["user_id"]
     config = store.provider_configs(user_id).get(payload.role, {})
+    local = meals.identify(payload.image_base64)
+    if local:
+        return local
     result = companion_client.vision({
         "image_base64": payload.image_base64,
         "image_mime": payload.image_mime,
@@ -1591,113 +1793,24 @@ def synthesize_voice(
     }
 
 
-def _generate_voice_confirm_reply(
-    user: dict[str, Any], mode: str, text: str, request_id: str
-) -> dict[str, Any]:
-    """第九轮：语音修订稿确认后进入与原 /v1/chat/{mode}/turn 相同的对话生成链。
-
-    返回统一结构：messages（含用户修订稿与搭子回复）、notice、mode_used。
-    用户修订稿只落库一次（由调用方在确认成功后调用本函数），随后按幂等 request_id 缓存整段结果。
-    """
-    user_id = user["user_id"]
-    today = _today_of(user)
-    personas = [
-        {"role": c["role"], "name": c["name"], "age": c["age"], "keywords": character_keywords(c)}
-        for c in store.list_companions(user_id)
-    ]
-    scopes = [mode]
-    open_tasks = [t for scope in scopes for t in store.pending_today(user_id, today, scope)]
-    context_payload = ctx.assemble(
-        user, mode, request_id=request_id, text=text, topic=None,
-        share_summary=False, personas=personas, open_tasks=open_tasks,
-        reminders=[], today=today, topic_candidates=store.list_topics(user_id),
-    )
-    configs = store.provider_configs(user_id)
-    request: dict[str, Any] = {
-        "mode": mode,
-        "text": text,
-        "topic": None,
-        "image_base64": None,
-        "image_mime": None,
-        "audio_base64": None,
-        "audio_mime": None,
-        "personas": context_payload["companions"],
-        "provider_configs": {role: configs[role] for role in scopes if role in configs},
-        "context": context_payload,
-    }
-    missing_key = any(
-        configs.get(role, {}).get("provider_id", "mock") != "mock" and not configs[role].get("api_key")
-        for role in scopes
-    )
-    if missing_key:
-        result = companion_client.mock_turn(request)
-        result["notice"] = "模型密钥缺失（重启后需重填），已使用 mock；未发送任何身心数据。"
-    else:
-        result = companion_client.turn(request)
-
-    incoming = [{"speaker": "user", "text": text, "mood": "neutral"}]
-    model_messages = []
-    for msg in result.get("messages", []):
-        model_messages.append({
-            "speaker": msg.get("speaker") if msg.get("speaker") in ("physical", "psychological") else mode,
-            "text": str(msg.get("text", "")),
-            "mood": msg.get("mood") if msg.get("mood") in ALLOWED_MOODS else "neutral",
-            "topic_id": None,
-        })
-    stored = store.add_messages(user_id, mode, incoming + model_messages)
-    return {
-        "messages": stored,
-        "notice": result.get("notice"),
-        "mode_used": result.get("mode_used", "mock"),
-    }
-
-
 @app.post("/v1/voice/transcript/confirm", response_model=C.TranscriptConfirmOut)
-def confirm_transcript(
-    payload: C.TranscriptConfirmIn, user: dict[str, Any] = Depends(current_user)
-) -> dict[str, Any]:
-    user_id = user["user_id"]
-    transcript = store.get_voice_transcript(user_id, payload.transcript_id)
+@story_lock
+def confirm_transcript(payload: C.TranscriptConfirmIn, user: dict[str, Any] = Depends(current_user)):
+    uid = user["user_id"]
+    transcript = store.get_voice_transcript(uid, payload.transcript_id)
     if not transcript:
         fail(404, "transcript_not_found", "转写草稿不存在")
-
-    # 幂等：同一 request_id 的重试直接返回首次结果，不重复落库。
-    cached = store.get_turn_response(user_id, payload.request_id)
-    if cached and cached.get("messages"):
-        return {
-            "message": cached["messages"][0],
-            "messages": cached["messages"],
-            "notice": cached.get("notice"),
-            "mode_used": cached.get("mode_used", "mock"),
-            "state": "confirmed",
-        }
-
-    if transcript["confirmed"]:
-        fail(409, "transcript_already_confirmed", "该转写草稿已确认")
-
-    # 修订稿优先：用户编辑后的正文才落库并进入生成链；未编辑则用原始转写。
-    edited = (payload.edited_text or "").strip()
-    final_text = edited or store.confirmed_edited_text(transcript)
-    if not final_text:
-        fail(400, "empty_transcript", "转写稿为空，无法确认")
-
-    confirmed = store.mark_transcript_confirmed(
-        user_id, payload.transcript_id, payload.mode, edited_text=edited or None
-    )
-    if confirmed is None:
-        fail(409, "transcript_already_confirmed", "该转写草稿已被确认，请重试当前请求")
-
-    result = _generate_voice_confirm_reply(user, payload.mode, final_text, payload.request_id)
-    response = {**result, "mode": payload.mode}
-    store.save_turn_response(user_id, payload.request_id, payload.mode, response)
-    messages = result["messages"]
-    return {
-        "message": messages[0] if messages else {},
-        "messages": messages,
-        "notice": result.get("notice"),
-        "mode_used": result.get("mode_used", "mock"),
-        "state": "confirmed",
-    }
+    key = f"voice:{payload.transcript_id}:{payload.mode}:{payload.request_id}"
+    result = store.get_turn_response(uid, key)
+    if result is None:
+        if transcript["confirmed"]:
+            fail(409, "transcript_already_confirmed", "该转写草稿已确认")
+        text = (payload.edited_text or "").strip() or store.confirmed_edited_text(transcript)
+        if not text:
+            fail(400, "empty_transcript", "转写稿为空")
+        result = chat_turn(payload.mode, C.ChatTurnIn(request_id=key, text=text), user)
+        store.mark_transcript_confirmed(uid, payload.transcript_id, payload.mode, edited_text=text)
+    return {**result, "state":"confirmed", "message":result["messages"][0]}
 
 
 @app.get("/v1/room/watch", response_model=C.WatchRoomOut)

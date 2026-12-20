@@ -457,6 +457,12 @@ class ApiRepository(
             (0 until arr.length()).map { i -> parseCompanion(arr.getJSONObject(i)) }
         }
 
+    suspend fun mealLog(day:String) = serviceGet("/v1/meals/log?day=$day") { it }
+    suspend fun saveMeal(body:JSONObject) = servicePost("/v1/meals/log",body.toString()) { it }
+    suspend fun removeMeal(id:String) = servicePost("/v1/meals/log/$id/delete","{}") { it }
+    suspend fun estimateMeal(name:String,grams:Double) = servicePost("/v1/meals/estimate",
+        JSONObject().put("name",name).put("grams",grams).toString()) { it }
+
     suspend fun island(day: String) = serviceGet("/v1/island?date=$day") { parseIsland(it) }
 
     override suspend fun listAnimals(): ServiceResult<List<AnimalOption>> =
@@ -1025,7 +1031,8 @@ class ApiRepository(
         o.optString("source"), o.optString("source_name"),
         o.str("url"), o.optString("published_at"),
         o.optBoolean("demo"), o.optBoolean("interested"),
-        o.str("reason"), o.optString("source_status", "ok"), o.optString("source_kind", "example")
+        o.str("reason"), o.optString("source_status", "ok"), o.optString("source_kind", "example"),
+        o.optString("topic", "")
     )
 
     private fun parseCompanion(o: JSONObject): Companion {
@@ -1110,6 +1117,150 @@ class ApiRepository(
             coverage, o.optBoolean("has_example_data"), o.str("generated_at")
         ))
     }
+
+    // ---------------- 第 12 轮：运动健康真实接入 ----------------
+
+    private fun parseConnection(o: JSONObject) = HealthConnection(
+        status = o.optString("status", "unbound"),
+        provider = o.optString("provider", "none"),
+        sourceName = o.str("source_name"),
+        externalAccount = o.str("external_account"),
+        authorizedScopes = o.optJSONArray("authorized_scopes")?.let { arr ->
+            (0 until arr.length()).map { arr.optString(it) }
+        } ?: emptyList(),
+        physicalAccess = o.optBoolean("physical_access", true),
+        psychologicalAccess = o.optBoolean("psychological_access", true),
+        lastSyncAt = o.str("last_sync_at"),
+        lastSyncStatus = o.str("last_sync_status"),
+        revokedAt = o.str("revoked_at"),
+        canReadPhysical = o.optBoolean("can_read_physical"),
+        canReadPsychological = o.optBoolean("can_read_psychological"),
+        note = o.str("note")
+    )
+
+    override suspend fun getHealthCapabilities(): ServiceResult<List<HealthCapability>> =
+        serviceGet("/v1/health/capabilities") { root ->
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                HealthCapability(
+                    metricKey = o.optString("metric_key"), label = o.optString("label"),
+                    scope = o.optString("scope"), unit = o.optString("unit"),
+                    openLevel = o.optString("open_level"), huaweiSupport = o.optString("huawei_support"),
+                    huaweiDataType = o.optString("huawei_data_type"),
+                    manualEntryAllowed = o.optBoolean("manual_entry_allowed")
+                )
+            }
+        }
+
+    override suspend fun getHealthConnection(): ServiceResult<HealthConnection> =
+        serviceGet("/v1/health/connection") { parseConnection(it) }
+
+    override suspend fun connectHealth(
+        provider: String, sourceName: String, externalAccount: String?,
+        scopes: List<String>, physicalAccess: Boolean, psychologicalAccess: Boolean
+    ): ServiceResult<HealthConnection> {
+        val body = JSONObject().put("provider", provider).put("source_name", sourceName)
+            .put("physical_access", physicalAccess).put("psychological_access", psychologicalAccess)
+        externalAccount?.let { body.put("external_account", it) }
+        val scopeArr = JSONArray(); scopes.forEach { scopeArr.put(it) }
+        body.put("authorized_scopes", scopeArr)
+        return servicePost("/v1/health/connect", body.toString()) { parseConnection(it) }
+    }
+
+    override suspend fun setHealthAccess(
+        physicalAccess: Boolean?, psychologicalAccess: Boolean?
+    ): ServiceResult<HealthConnection> {
+        val body = JSONObject()
+        physicalAccess?.let { body.put("physical_access", it) }
+        psychologicalAccess?.let { body.put("psychological_access", it) }
+        return servicePost("/v1/health/access", body.toString()) { parseConnection(it) }
+    }
+
+    override suspend fun revokeHealth(): ServiceResult<HealthConnection> =
+        servicePost("/v1/health/revoke", "{}") { parseConnection(it) }
+
+    override suspend fun unbindHealth(): ServiceResult<HealthConnection> =
+        servicePost("/v1/health/unbind", "{}") { parseConnection(it) }
+
+    override suspend fun syncHealth(
+        records: List<WearableRecord>, mode: String
+    ): ServiceResult<HealthSyncResult> {
+        val arr = JSONArray()
+        records.forEach { r ->
+            val o = JSONObject().put("day", r.day).put("metric_key", r.metricKey)
+                .put("source", r.source).put("source_name", r.sourceName)
+            if (r.value.isNotBlank() && r.value != "null") {
+                val v = r.value.toDoubleOrNull()
+                o.put("value", v ?: r.value)
+            } else {
+                o.put("value", JSONObject.NULL)
+            }
+            r.unit.takeIf { it.isNotBlank() }?.let { o.put("unit", it) }
+            r.externalId?.let { o.put("external_id", it) }
+            r.collectedAt?.let { o.put("collected_at", it) }
+            r.timezone?.let { o.put("timezone", it) }
+            r.authorizationScope?.let { o.put("authorization_scope", it) }
+            r.dataType?.let { o.put("data_type", it) }
+            arr.put(o)
+        }
+        val body = JSONObject().put("records", arr).put("mode", mode)
+        return servicePost("/v1/health/sync", body.toString()) { o ->
+            HealthSyncResult(
+                ok = o.optBoolean("ok"), reason = o.str("reason"), runId = o.str("run_id"),
+                accepted = o.optInt("accepted"), updated = o.optInt("updated"),
+                unchanged = o.optInt("unchanged"), status = o.str("status")
+            )
+        }
+    }
+
+    override suspend fun getHealthObservations(scope: String): ServiceResult<List<HealthObservation>> =
+        serviceGet("/v1/health/observations?scope=$scope") { root ->
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                HealthObservation(
+                    day = o.optString("day"), metricKey = o.optString("metric_key"),
+                    label = o.optString("label"), value = o.str("value"),
+                    unit = o.optString("unit"), source = o.optString("source"),
+                    sourceName = o.str("source_name"), dataKind = o.optString("data_kind", "observed"),
+                    collectedAt = o.str("collected_at")
+                )
+            }
+        }
+
+    override suspend fun getHealthSyncRuns(): ServiceResult<List<HealthSyncRun>> =
+        serviceGet("/v1/health/sync-runs") { root ->
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                HealthSyncRun(
+                    id = o.optString("id"), status = o.optString("status"),
+                    accepted = o.optInt("accepted"), updated = o.optInt("updated"),
+                    unchanged = o.optInt("unchanged"), mode = o.optString("mode"),
+                    createdAt = o.optString("created_at"), note = o.str("note")
+                )
+            }
+        }
+
+    override suspend fun deleteHealthData(metricKey: String?, day: String?): ServiceResult<Int> {
+        val body = JSONObject()
+        metricKey?.let { body.put("metric_key", it) }
+        day?.let { body.put("day", it) }
+        return servicePost("/v1/health/data/delete", body.toString()) { it.optInt("deleted") }
+    }
+
+    override suspend fun getExamPrompt(): ServiceResult<ExamPrompt> =
+        serviceGet("/v1/health/exam-prompt") { o ->
+            val signals = o.optJSONArray("signals")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            ExamPrompt(
+                eligible = o.optBoolean("eligible"), reason = o.str("reason"),
+                suggestedQuestion = o.str("suggested_question"), signals = signals,
+                taskId = o.str("task_id")
+            )
+        }
 
     private class ApiCache {
         val messages = ConcurrentHashMap<String, List<Message>>()

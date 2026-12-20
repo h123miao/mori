@@ -141,6 +141,10 @@ CREATE TABLE IF NOT EXISTS request_log (
     PRIMARY KEY (user_id, request_id)
 );
 
+CREATE TABLE IF NOT EXISTS meal_log (
+    user_id TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, body TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,id)
+);
 CREATE TABLE IF NOT EXISTS diaries (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -223,6 +227,39 @@ CREATE TABLE IF NOT EXISTS wearable_records (
     UNIQUE (user_id, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS idx_wearables_user_day ON wearable_records(user_id, day);
+
+-- 第 12 轮：运动健康绑定/授权状态。一个用户一条；撤销与解绑均留审计。
+CREATE TABLE IF NOT EXISTS health_connections (
+    user_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'none',
+    status TEXT NOT NULL DEFAULT 'unbound',        -- unbound | connected | revoked
+    authorized_scopes_json TEXT NOT NULL DEFAULT '[]',
+    physical_access INTEGER NOT NULL DEFAULT 1,
+    psychological_access INTEGER NOT NULL DEFAULT 1,
+    source_name TEXT,
+    external_account TEXT,
+    last_sync_at TEXT,
+    last_sync_status TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 第 12 轮：每次同步/删除的溯源运行记录。
+CREATE TABLE IF NOT EXISTS health_sync_runs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    updated INTEGER NOT NULL DEFAULT 0,
+    unchanged INTEGER NOT NULL DEFAULT 0,
+    mode TEXT NOT NULL DEFAULT 'incremental',
+    window_start TEXT,
+    window_end TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_runs_user ON health_sync_runs(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS topics (
     id TEXT PRIMARY KEY,
@@ -560,6 +597,10 @@ def init_db() -> None:
         ):
             if column not in wearable_columns:
                 conn.execute(f"ALTER TABLE wearable_records ADD COLUMN {column} {ddl}")
+        # 第 12 轮：data_kind 区分 observed(真实读数)/missing(设备未返回)/demo；
+        # 缺失与数值 0 严格区分，统计时排除 missing 但覆盖天数可计入。
+        if "data_kind" not in wearable_columns:
+            conn.execute("ALTER TABLE wearable_records ADD COLUMN data_kind TEXT")
         for column, ddl in (
             ("reason", "TEXT"),
             ("external_id", "TEXT"),
@@ -1397,14 +1438,15 @@ def import_wearables(user_id: str, records: list[dict[str, Any]]) -> tuple[int, 
                 (user_id, dedupe),
             ).fetchone()
             encoded = json.dumps(rec.get("value"), ensure_ascii=False)
+            data_kind = rec.get("data_kind") or ("missing" if rec.get("missing") else "observed")
             provenance = (
                 rec.get("collected_at"), rec.get("timezone"),
-                rec.get("authorization_scope"), rec.get("data_type"),
+                rec.get("authorization_scope"), rec.get("data_type"), data_kind,
             )
             if existing:
                 conn.execute(
                     "UPDATE wearable_records SET value=?, unit=?, source_name=?, external_id=?, day=?, metric_key=?, "
-                    "collected_at=?, timezone=?, authorization_scope=?, data_type=? WHERE id=?",
+                    "collected_at=?, timezone=?, authorization_scope=?, data_type=?, data_kind=? WHERE id=?",
                     (
                         encoded, rec.get("unit"), rec["source_name"], external,
                         rec["day"], rec["metric_key"], *provenance, existing["id"],
@@ -1418,8 +1460,8 @@ def import_wearables(user_id: str, records: list[dict[str, Any]]) -> tuple[int, 
                 conn.execute(
                     "INSERT INTO wearable_records "
                     "(id,user_id,day,metric_key,value,unit,source,source_name,external_id,dedupe_key,"
-                    "collected_at,timezone,authorization_scope,data_type,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "collected_at,timezone,authorization_scope,data_type,data_kind,created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("wr"), user_id, rec["day"], rec["metric_key"], encoded,
                         rec.get("unit"), rec["source"], rec["source_name"], external, dedupe,
@@ -1496,7 +1538,7 @@ def wearable_metrics_inventory(user_id: str, start: str, end: str) -> list[dict[
 
 def list_topics(user_id: str | None = None) -> list[dict[str, Any]]:
     sql = (
-        "SELECT id,title,summary,source,source_name,url,published_at,reason,external_id,fetched_at,demo FROM topics "
+        "SELECT id,title,summary,source,source_name,url,published_at,reason,external_id,fetched_at,demo,topic FROM topics "
     )
     params: list[Any] = []
     if user_id:

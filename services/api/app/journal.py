@@ -151,7 +151,10 @@ def _recent_user_messages(user: dict, role: str, anchor_id: str):
         ).fetchall()
     zone = clock.zone_of(user.get("timezone"))
     day = datetime.fromisoformat(anchor["created_at"].replace("Z", "+00:00")).astimezone(zone).date()
-    notes = []
+    # “今天跑了三公里，我累了，拜拜”也有值得保留的正文。
+    content = [part.strip() for part in re.split(r"[，。！？、；,.!?;\n]+", anchor["text"])
+               if part.strip() and not is_farewell(part)]
+    notes = ["，".join(content)[:1200]] if content else []
     for row in rows:
         row_day = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")).astimezone(zone).date()
         if row_day != day or is_farewell(row["text"]):

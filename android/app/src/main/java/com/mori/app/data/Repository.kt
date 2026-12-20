@@ -169,4 +169,57 @@ interface MoriRepository {
      */
     suspend fun watchRoom(): ServiceResult<WatchRoom> =
         ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持小家旁观状态")
+
+    // ==================== 第 12 轮新增能力：运动健康真实接入 ====================
+
+    /** 官方开放能力清单：哪些可申请、哪些需派生/手动补录。 */
+    suspend fun getHealthCapabilities(): ServiceResult<List<HealthCapability>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持健康能力清单")
+
+    /** 当前连接/授权状态。 */
+    suspend fun getHealthConnection(): ServiceResult<HealthConnection> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持健康连接查询")
+
+    /** 建立绑定并登记授权范围；不伪造任何读数。 */
+    suspend fun connectHealth(
+        provider: String, sourceName: String, externalAccount: String?,
+        scopes: List<String>, physicalAccess: Boolean, psychologicalAccess: Boolean
+    ): ServiceResult<HealthConnection> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持健康连接")
+
+    /** 分别控制两位搭子的数据访问权限。 */
+    suspend fun setHealthAccess(
+        physicalAccess: Boolean?, psychologicalAccess: Boolean?
+    ): ServiceResult<HealthConnection> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持访问权限设置")
+
+    /** 撤销授权：立即拒绝读取。 */
+    suspend fun revokeHealth(): ServiceResult<HealthConnection> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持撤销授权")
+
+    /** 解除绑定。 */
+    suspend fun unbindHealth(): ServiceResult<HealthConnection> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持解除绑定")
+
+    /** 增量/历史补同步（带溯源记录）。 */
+    suspend fun syncHealth(
+        records: List<WearableRecord>, mode: String
+    ): ServiceResult<HealthSyncResult> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持健康数据同步")
+
+    /** 按搭子范围读取可访问观测；撤销后为空。 */
+    suspend fun getHealthObservations(scope: String): ServiceResult<List<HealthObservation>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持健康观测查询")
+
+    /** 同步/删除运行溯源。 */
+    suspend fun getHealthSyncRuns(): ServiceResult<List<HealthSyncRun>> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持同步记录查询")
+
+    /** 删除已同步数据（可按指标/日期）。 */
+    suspend fun deleteHealthData(metricKey: String?, day: String?): ServiceResult<Int> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持删除健康数据")
+
+    /** 任务确认线索：健康指标只提醒，不据此断言。 */
+    suspend fun getExamPrompt(): ServiceResult<ExamPrompt> =
+        ServiceResult.Err(ServiceResult.Err.Kind.HTTP, "当前数据源不支持考试确认线索")
 }

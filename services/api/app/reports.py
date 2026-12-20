@@ -11,12 +11,12 @@ from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 
-from . import clock, store
+from . import clock, health, meals, store
 
 METRIC_LABELS = {
     "sleep_minutes": "睡眠时长",
     "sleep_quality_label": "睡眠质量",
-    "steps": "步数",
+    "steps": "步数", "distance": "距离", "calories": "活动热量",
     "activity_minutes": "活动时长",
     "heart_rate": "心率",
     "resting_hr_bpm": "静息心率",
@@ -94,8 +94,10 @@ def _section(section_id: str, title: str, rows: list[dict[str, Any]]) -> dict[st
 
 def _group(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     grouped: dict[str, list[dict[str, Any]]] = {}
+    legacy = {v:k for k,v in health.LEGACY_ALIAS.items()}
     for rec in records:
-        grouped.setdefault(rec["metric_key"], []).append(rec)
+        key = rec["metric_key"]
+        grouped.setdefault(legacy.get(key,key), []).append(rec)
     return grouped
 
 
@@ -222,8 +224,18 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
     start_s, end_s = start.isoformat(), end.isoformat()
 
     records = store.list_wearables(user_id, start_s, end_s)
-    real = [r for r in records if r["source"] != "demo"]
     demo = [r for r in records if r["source"] == "demo"]
+    # 第 12 轮：真实读数必须经绑定连接 + 该搭子访问权限 + 指标授权范围判断。
+    # 未连接/已撤销时 real 为空，报告不会出现任何设备读数，也不会误算平均值。
+    readable = health.readable_observations(user_id, scope, start_s, end_s)
+    # 缺失记录（data_kind=missing）单独列出，不进入任何数值聚合；0 是真实读数保留。
+    # 保留原始 metric_key（sleep_minutes 等历史键名是既有契约，基线测试依赖）。
+    real = [r for r in readable if r.get("data_kind") != "missing" and not health.is_missing(r.get("value"))]
+    missing_rows = [
+        _row(METRIC_LABELS.get(r["metric_key"], r["metric_key"]),
+             None, r.get("unit"), "wearable", r["day"], "missing")
+        for r in readable if r.get("data_kind") == "missing" or health.is_missing(r.get("value"))
+    ]
     grouped = _group(real)
     diaries = _diaries_in_period(user_id, start, end, "psychological")
     journals = store.journals_in_window(user_id, start_s, end_s) if scope == "psychological" else []
@@ -262,7 +274,7 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
         trends = []
         for month in range(1, 13):
             month_records = [r for r in real if r["day"][5:7] == f"{month:02d}"]
-            sleep = _avg([r for r in month_records if r["metric_key"] == "sleep_minutes"])
+            sleep = _avg([r for r in month_records if health.canonical_key(r["metric_key"]) == "sleep"])
             trends.append(_row(f"{month}月", sleep, "分钟" if sleep is not None else None, "wearable" if month_records else None))
         trends.extend(_analysis_rows(real, demo, start, end, scope))
         sections.append(_section("trends", "趋势", trends))
@@ -319,15 +331,43 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
         if journals:
             sections.append(_section("journal_notes", "年度手账（已保存正文）", _journal_rows(journals)))
 
+    if scope == "physical":
+        entries = meals.rows(user_id,start_s,end_s)
+        if entries:
+            values = meals.totals(entries)
+            sections.append(_section("nutrition","饮食与饮水（已确认，含估算）",[
+                _row(label,values[k],unit,"self_report") for k,label,unit in (
+                    ("water","饮水","ml"),("kcal","已记录热量","kcal"),("protein","蛋白质","g"),
+                    ("carbs","碳水","g"),("fat","脂肪","g"),("missing","未填营养","份"))
+            ]))
     example_rows = [_diary_row(d) for d in diaries if d.get("is_example")]
+    tasks = store.tasks_in_window(user_id, start_s, end_s, scope)
+    previous_tasks = store.tasks_in_window(user_id, prev_start.isoformat(), prev_end.isoformat(), scope)
+    # 上一周期总结：日报总结昨日任务，月报总结上月计划，年报总结年度目标。
+    if period == "daily":
+        summary_label = "昨日任务回顾"
+    elif period == "monthly":
+        summary_label = "上月计划回顾"
+    else:
+        summary_label = "年度目标回顾"
+    summary = _summary_rows(previous_tasks, summary_label)
+    # 第 12 轮增强放在顶层字段，不改动 sections 列表（保持既有契约与既有客户端稳定）。
+    # 下一阶段规划基于当前未完成任务，不编造健康结论。
+    planning = _planning_rows(tasks)
+    enhancements = {
+        "goals": _section("goals", "目标完成情况", _goal_rows(tasks)),
+        "previous_summary": _section("previous_summary", summary_label, summary),
+        "next_plan": _section("next_plan", "下一阶段规划", planning),
+        "missing_data": _section("missing_data", "暂无记录的指标（未参与平均值）", missing_rows),
+    }
     return {
         "period": period,
         "scope": scope,
         "start_date": start_s,
         "end_date": end_s,
         "sections": sections,
-        "tasks": store.tasks_in_window(user_id, start_s, end_s, scope),
-        "previous_tasks": store.tasks_in_window(user_id, prev_start.isoformat(), prev_end.isoformat(), scope),
+        "tasks": tasks,
+        "previous_tasks": previous_tasks,
         "has_demo_data": bool(demo),
         "generated_at": clock.now_iso(),
         "coverage": _coverage_payload(real, start, end),
@@ -335,7 +375,39 @@ def build_report(user: dict[str, Any], period: str, scope: str, anchor: date) ->
         "example_rows": example_rows,
         "has_example_data": bool(example_rows),
         "has_journal_data": bool(journals),
+        "missing_data_count": len(missing_rows),
+        "enhancements": enhancements,
     }
+
+
+def _goal_rows(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    if not tasks:
+        return [_row("本周期任务", None, None, "self_report")]
+    for t in tasks:
+        status = {"pending": "进行中", "completed": "已完成", "skipped": "已跳过"}.get(t.get("status"), t.get("status"))
+        rows.append(_row(t.get("title", "任务"), status, None, "self_report", t.get("due_date"), "task"))
+    done = sum(1 for t in tasks if t.get("status") == "completed")
+    rows.append(_row("完成率", f"{done}/{len(tasks)}", None, "self_report", None, "coverage"))
+    return rows
+
+
+def _summary_rows(previous_tasks: list[dict[str, Any]], label: str) -> list[dict[str, Any]]:
+    if not previous_tasks:
+        return [_row(label, "上一周期暂无任务记录", None, "self_report", None, "coverage")]
+    rows = []
+    for t in previous_tasks:
+        status = {"completed": "已完成", "skipped": "已跳过", "pending": "未完成"}.get(t.get("status"), t.get("status"))
+        rows.append(_row(t.get("title", "任务"), status, None, "self_report", t.get("due_date"), "task"))
+    return rows
+
+
+def _planning_rows(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    pending = [t for t in tasks if t.get("status") == "pending"]
+    if not pending:
+        return [_row("待规划", "当前没有未完成的任务", None, "self_report", None, "coverage")]
+    return [_row("延续任务", t.get("title", "任务"), None, "self_report", t.get("due_date"), "task")
+            for t in pending]
 
 
 def _archive_label(tag: str) -> str:

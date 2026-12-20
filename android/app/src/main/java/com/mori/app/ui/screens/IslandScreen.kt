@@ -157,6 +157,7 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
             if(error==null) LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
+        val playback=rememberReplySpeech()
         val list=data.events.filter { (who==null || who in it.actors) && (!watch || it.lines.isNotEmpty() &&
             (filter=="全部" || filter==it.category)) }
         val resident=members[profile]
@@ -258,6 +259,7 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
                         if(!live) Tag("后一天 ›"){changeDate(Clock.nextDay(day))}
                         Tag("今天",live){changeDate(Clock.today())}
                     }
+                    if(watch) SpeechControls(playback,false){playback.queue(list.flatMap{it.lines}.map{it.actor to it.text})}
                     if(watch)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         listOf("全部","关于我","岛上生活","好友来访").forEach { f -> Tag(f,filter==f){filter=f} }
                     }
@@ -269,6 +271,7 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
                     if(list.isEmpty()) Text(if(filter=="关于我")"只展示你授权分享的内容，私聊不会出现在这里。" else "这段时间还没有足迹。",color=MutedInk)
                     list.asReversed().forEach { v ->
                         EventRow(v,members){open(v)}
+                        if(watch && v.lines.isNotEmpty()) Text("朗读这段",color=DeepGreen,modifier=Modifier.clickable {playback.queue(v.lines.map{it.actor to it.text})})
                         if(watch) v.lines.forEach { Text("${members[it.actor]?.nameCn ?: it.actor}  ${it.text}",fontSize=14.sp,color=Ink) }
                     }
                     Text(if(repo is ApiRepository)"岛上故事均为虚构 · 北京时间" else "离线示例 · 北京时间",color=MutedInk,fontSize=12.sp)
@@ -280,13 +283,18 @@ fun IslandScreen(repo:MoriRepository, accountId:String, watch:Boolean, exit:()->
 
 @Composable
 internal fun EventRow(v:Visit,members:Map<String,AnimalOption>,tap:()->Unit){
+    // 第 14 轮：两位小动物在某地交流过的足迹，明确标出「碰面」，和单人散步区分开。
+    val met=v.actors.size>=2 && v.lines.isNotEmpty()
     Row(Modifier.fillMaxWidth().clickable(onClick=tap).padding(vertical=8.dp,horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
         Text(v.time,color=MutedInk,fontSize=13.sp)
         AnimalArt(v.actors.firstOrNull().orEmpty(),Modifier.size(40.dp))
         Column(Modifier.weight(1f)){
             Text(v.title,fontWeight=FontWeight.Medium,color=Ink,fontSize=15.sp)
             Text(districts[v.region]+" · "+v.actors.joinToString("、"){members[it]?.nameCn ?: it},color=MutedInk,fontSize=12.sp)
+            if(met)Text("✦ 和${members[v.actors[1]]?.nameCn ?: "小伙伴"}碰面了 · ${v.lines.size} 句对话",
+                fontSize=11.sp,color=DeepGreen,fontWeight=FontWeight.Bold)
         }
+        if(met)Text("✨",fontSize=15.sp,color=WarmOrange)
         Text("›",color=DeepGreen,fontSize=22.sp)
     }
     HorizontalDivider(color=LineColor)

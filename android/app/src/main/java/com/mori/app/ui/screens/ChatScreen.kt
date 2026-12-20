@@ -5,7 +5,9 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.speech.tts.TextToSpeech
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -111,8 +113,6 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var voice by remember { mutableStateOf(VoiceState()) }
-    var photo by remember { mutableStateOf(PhotoDraft()) }
-    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var shareSummary by remember { mutableStateOf<String?>(null) }
     var shareWearable by remember(accountId, mode) { mutableStateOf(false) }
     var journalAnchor by remember(accountId, mode) { mutableStateOf<String?>(null) }
@@ -131,50 +131,20 @@ fun ChatScreen(
             val roleLabel = if (mode == "physical") "生活搭子" else "心理搭子"
             if (c == null) roleLabel + " · " + (if (mode == "physical") "阿衡" else "小栖")
             else {
-                val emoji = c.animalEmoji?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
+                // 第 15 轮：对话标题不再用手机 emoji 顶替形象，真实头像在气泡与顶部档案卡中展示
                 val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
-                "$roleLabel · $emoji${c.name}$en"
+                "$roleLabel · ${c.name}$en"
             }
         }
         "group" -> "三人群聊"
         else -> "看搭子聊天"
     }
 
-    var speechReady by remember { mutableStateOf(false) }
-    var utteranceId by remember { mutableStateOf<String?>(null) }
-    // 第 06 轮：普通话播报的真实状态码，用于复现/取证第五轮 -7 错误
-    var ttsStatus by remember { mutableStateOf("未初始化") }
-    val tts = remember {
-        TextToSpeech(context) { status ->
-            scope.launch {
-                speechReady = status == TextToSpeech.SUCCESS
-                ttsStatus = if (status == TextToSpeech.SUCCESS) "引擎就绪"
-                    else "引擎初始化失败（code=$status）"
-            }
-        }
+    val player = rememberReplySpeech()
+    fun replies(batch:List<Message>) = batch.takeLastWhile {it.speaker!="user"}.map {it.speaker to it.text}
+    fun speakNew(batch:List<Message>) {
+        if (player.auto) player.queue(replies(batch),replace=false)
     }
-    DisposableEffect(tts) {
-        fun finish(id: String?, failed: Boolean, code: Int? = null) {
-            scope.launch {
-                if (id != utteranceId) return@launch
-                utteranceId = null
-                voice = voice.copy(replyPlaying = false)
-                ttsStatus = if (failed) "播报失败（code=$code）" else "播报完成"
-                onStatus(if (failed) "普通话播报失败 code=$code（引擎缺中文数据？可换引擎或装语音包）" else "播报完成")
-            }
-        }
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {
-                scope.launch { if (id == utteranceId) onStatus("正在播报回复") }
-            }
-            override fun onDone(id: String?) = finish(id, false)
-            @Deprecated("Android TTS legacy callback")
-            override fun onError(id: String?) = finish(id, true, TextToSpeech.ERROR)
-            override fun onError(id: String?, errorCode: Int) = finish(id, true, errorCode)
-        })
-        onDispose { runCatching { tts.stop() }; runCatching { tts.shutdown() } }
-    }
-
     val recorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) { onDispose { recorder.cancel() } }
 
@@ -207,6 +177,7 @@ fun ChatScreen(
         when (val r = result) {
             is ServiceResult.Ok -> {
                 messages = r.data
+                speakNew(messages)
                 error = null
                 shareWearable = false
                 r.notice?.let(onStatus)
@@ -233,6 +204,7 @@ fun ChatScreen(
         when (val r = repo.writeLifeDiary(accountId, mode)) {
             is ServiceResult.Ok -> {
                 messages = r.data
+                speakNew(messages)
                 error = null
                 when (val c = repo.getCompanions()) {
                     is ServiceResult.Ok -> { cast=c.data; companion = c.data.firstOrNull { it.role == mode } }
@@ -259,57 +231,8 @@ fun ChatScreen(
         }
     }
 
-    val pickPhoto = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) photo = photo.copy(uri = uri.toString(), ready = false, analysis = null, error = null)
-    }
-
-    LaunchedEffect(photo.uri) {
-        photoBitmap = if (photo.uri.isBlank()) null else withContext(Dispatchers.IO) {
-            loadScaledBitmap(context, Uri.parse(photo.uri))
-        }
-    }
-
-    /** R9-04：选图后先分析食材候选，份量留给用户补充；text 传入已补的份量/食材。 */
-    fun analyzePhoto(extraText: String? = null) {
-        val bitmap = photoBitmap ?: run {
-            photo = photo.copy(error = "无法读取照片，请重新选择")
-            return
-        }
-        scope.launch {
-            photo = photo.copy(analyzing = true, error = null)
-            val image = withContext(Dispatchers.IO) {
-                val bytes = java.io.ByteArrayOutputStream().use { stream ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
-                    stream.toByteArray()
-                }
-                bytes.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 }?.let {
-                    ChatImage(android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP), "image/jpeg")
-                }
-            }
-            if (image == null) {
-                photo = photo.copy(analyzing = false, error = "照片无法压缩，请重新选择")
-                return@launch
-            }
-            when (val r = repo.analyzeMeal(image, extraText, "physical")) {
-                is ServiceResult.Ok -> photo = photo.copy(analyzing = false, analysis = r.data, error = null)
-                is ServiceResult.Err -> photo = photo.copy(
-                    analyzing = false, analysis = null,
-                    error = "食材分析失败：${r.message}（可手动填写份量后重试）"
-                )
-            }
-        }
-    }
-
-    // 选图并解码后自动请求食材候选（R9-04：先候选、后份量）
-    LaunchedEffect(photoBitmap, photo.uri) {
-        if (photo.uri.isNotBlank() && photoBitmap != null && photo.analysis == null && !photo.analyzing) {
-            analyzePhoto(null)
-        }
-    }
-
     fun startRecording() {
+        player.stop()
         val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (!granted) {
@@ -367,42 +290,12 @@ fun ChatScreen(
         }
     }
 
-    fun speakReply() {
-        if (voice.replyPlaying) {
-            utteranceId = null
-            tts.stop()
-            voice = voice.copy(replyPlaying = false)
-            return
-        }
-        if (!speechReady) {
-            ttsStatus = "引擎未就绪（code 见初始化）"
-            onStatus("普通话播报引擎未就绪：$ttsStatus")
-            return
-        }
-        // setLanguage 返回 LANG_MISSING_DATA(-2) 或 LANG_NOT_SUPPORTED(-1) 时，普通话不可用。
-        // 记录具体返回码，作为第五轮 -7 类错误的复现证据。
-        val langResult = tts.setLanguage(Locale.SIMPLIFIED_CHINESE)
-        if (langResult < TextToSpeech.LANG_AVAILABLE) {
-            ttsStatus = when (langResult) {
-                TextToSpeech.LANG_MISSING_DATA -> "普通话数据缺失（LANG_MISSING_DATA=-2）"
-                TextToSpeech.LANG_NOT_SUPPORTED -> "引擎不支持普通话（LANG_NOT_SUPPORTED=-1）"
-                else -> "普通话不可用（code=$langResult）"
-            }
-            onStatus("普通话播报不可用：$ttsStatus · 请在系统设置安装中文语音数据或更换引擎")
-            return
-        }
-        val reply = messages.lastOrNull { it.speaker != "user" } ?: return
-        val id = "mori-${System.currentTimeMillis()}"
-        utteranceId = id
-        val speakResult = tts.speak(reply.text, TextToSpeech.QUEUE_FLUSH, null, id)
-        if (speakResult == TextToSpeech.SUCCESS) {
-            voice = voice.copy(replyPlaying = true)
-            ttsStatus = "播报中（speak=SUCCESS）"
-        } else {
-            // speak 返回 ERROR(-1) 时通过 onError(id, code) 拿到引擎真实码（如 -7）并显示
-            utteranceId = null
-            ttsStatus = "播报启动失败（speak=$speakResult，等待引擎错误码）"
-            onStatus("回复播报未能启动（speak=$speakResult）：$ttsStatus")
+    var seconds by remember { mutableStateOf(0) }
+    LaunchedEffect(voice.recording) {
+        seconds=0
+        if(voice.recording) {
+            repeat(55){kotlinx.coroutines.delay(1000);seconds++}
+            if(voice.recording) stopAndTranscribe()
         }
     }
 
@@ -491,43 +384,7 @@ fun ChatScreen(
                 }
                 if (mode == "physical") item { ReminderCard(onConfirmTask) }
                 if (mode == "physical") item {
-                    PhotoComposer(
-                        photo = photo,
-                        bitmap = photoBitmap,
-                        onPick = {
-                            pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        onPortionChange = { photo = photo.copy(portion = it, ready = it.isNotBlank()) },
-                        onConfirmPortion = { analyzePhoto("份量：${photo.portion.trim()}") },
-                        onDelete = {
-                            photo = PhotoDraft()
-                            photoBitmap = null
-                            onStatus("已删除餐照草稿")
-                        },
-                        onSend = {
-                            val bitmap = photoBitmap
-                            val portion = photo.portion.trim()
-                            if (portion.isEmpty()) {
-                                photo = photo.copy(error = "请先补充份量再发送")
-                            } else if (bitmap == null) error = "无法读取照片，请重新选择"
-                            else scope.launch {
-                                val image = withContext(Dispatchers.IO) {
-                                    val bytes = java.io.ByteArrayOutputStream().use { stream ->
-                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
-                                        stream.toByteArray()
-                                    }
-                                    bytes.takeIf { it.isNotEmpty() && it.size <= 2 * 1024 * 1024 }?.let {
-                                        ChatImage(android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP), "image/jpeg")
-                                    }
-                                }
-                                if (image == null) error = "照片无法压缩，请重新选择"
-                                else if (dispatch("请参考饮食照片。份量：$portion", image)) {
-                                    photo = PhotoDraft()
-                                    photoBitmap = null
-                                }
-                            }
-                        }
-                    )
+                    MealPanel(repo,accountId) { text -> scope.launch { dispatch(text) } }
                 }
                 if (mode == "watch" && shareSummary != null) {
                     item {
@@ -588,11 +445,13 @@ fun ChatScreen(
                             val before = messages
                             val result = repo.confirmVoiceTranscript(
                                 accountId, mode, voice.transcriptId,
-                                java.util.UUID.randomUUID().toString(), edited
+                                voice.transcriptId ?: java.util.UUID.randomUUID().toString(), edited
                             )
                             when (val r = result) {
                                 is ServiceResult.Ok -> {
                                     messages = r.data
+                                    speakNew(messages)
+                                    journalAnchor=r.journalAnchorId
                                     error = null
                                     r.notice?.let(onStatus)
                                     voice.lastAudioPath?.let { File(it).delete() }
@@ -612,11 +471,12 @@ fun ChatScreen(
                     onDiscardTranscript = {
                         voice.lastAudioPath?.let { File(it).delete() }
                         voice = voice.copy(transcript = "", transcriptId = null, lastAudioPath = null, error = null)
-                        startRecording()
+                        onStatus("已清除草稿，请重新按住录音")
                     },
-                    onSpeakReply = { speakReply() },
-                    hasReply = messages.any { it.speaker != "user" },
-                    ttsStatus = ttsStatus
+                    seconds=seconds,
+                    onCancelMic={recorder.cancel();voice=VoiceState()},
+                    player=player,
+                    onSpeakReply={player.queue(replies(messages))}
                 )
             } else {
                 Text("旁观窗口只显示两位搭子的气泡，可暂停或换主题；摘要来自独立授权。",
@@ -695,11 +555,22 @@ private fun MessageBubble(msg: Message, companion: Companion? = null) {
     val bubbleColor = when (msg.speaker) { "user" -> DeepGreen; "physical" -> PaleGreen; else -> PaleOrange }
     val textColor = if (isUser) Color.White else Ink
     val speaker = if (isUser) "我" else companion?.takeIf { it.role == msg.speaker }?.let { c ->
-        val emoji = c.animalEmoji?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
         val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-        "$emoji${c.name}$en"
+        "${c.name}$en"
     } ?: if (msg.speaker == "physical") "阿衡" else "小栖"
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom) {
+        // 第 15 轮：搭子消息左侧显示它自己的小动物头像（4x4 精灵图切格），
+        // 不再用 animalEmoji 手机 emoji；尚未选动物时用中性符号占位。
+        if (!isUser) {
+            Box(Modifier.size(38.dp).clip(CircleShape).background(CreamCard)
+                .border(1.dp, LineColor, CircleShape), contentAlignment = Alignment.Center) {
+                val id = companion?.animalId
+                if (!id.isNullOrBlank()) AnimalArt(id, Modifier.size(34.dp).clip(CircleShape))
+                else Text("✦", fontSize = 20.sp, color = MintText)
+            }
+            Spacer(Modifier.width(8.dp))
+        }
         Column {
             Text(speaker,
                 fontSize = 11.sp, color = MutedInk, modifier = Modifier.padding(start = 4.dp, bottom = 3.dp))
@@ -729,10 +600,11 @@ private fun CompanionAnimalCard(companion: Companion?, mode: String) {
                 fontSize = 11.sp, color = MutedInk)
             return@Column
         }
-        val emoji = c.animalEmoji?.takeIf { it.isNotBlank() } ?: "🐾"
         val en = c.animalEn?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(emoji, fontSize = 24.sp)
+            // 第 15 轮：档案卡头像改为真实小动物精灵图（animalId 已在上方判空）
+            AnimalArt(c.animalId.orEmpty(),Modifier.size(48.dp).clip(CircleShape).background(CreamCard)
+                .border(1.dp,LineColor,CircleShape))
             Spacer(Modifier.width(10.dp))
             Column {
                 Text("$roleLabel · ${c.name}$en", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -791,82 +663,6 @@ private fun ReminderCard(onConfirmTask: (String) -> Unit) {
 }
 
 @Composable
-private fun PhotoComposer(
-    photo: PhotoDraft,
-    bitmap: Bitmap?,
-    onPick: () -> Unit,
-    onPortionChange: (String) -> Unit,
-    onConfirmPortion: () -> Unit,
-    onDelete: () -> Unit,
-    onSend: () -> Unit
-) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
-        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
-        Text("饮食照片", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (photo.uri.isBlank()) "📷 从相册选择照片" else "重新选择照片", fontSize = 12.sp, color = DeepGreen,
-                modifier = Modifier.clickable { onPick() })
-            if (photo.uri.isNotBlank()) {
-                Text("删图", fontSize = 12.sp, color = WarmOrange, modifier = Modifier.clickable { onDelete() })
-            }
-        }
-        if (photo.uri.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            if (bitmap != null) {
-                Image(bitmap = bitmap.asImageBitmap(), contentDescription = "饮食照片预览",
-                    modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Crop)
-            } else {
-                Box(Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(10.dp)).background(PaleGreen),
-                    contentAlignment = Alignment.Center) { Text("正在读取照片…", fontSize = 12.sp, color = DeepGreen) }
-            }
-            Spacer(Modifier.height(8.dp))
-            // R9-04：先显示食材候选（标注来源/示例）
-            val a = photo.analysis
-            if (photo.analyzing) {
-                Text("正在识别食材候选…", fontSize = 11.sp, color = MutedInk)
-            } else if (a != null) {
-                Text("食材候选${if (a.example) "（示例）" else "（${a.modeUsed} 识别）"}：",
-                    fontSize = 12.sp, fontWeight = FontWeight.Medium, color = DeepGreen)
-                Spacer(Modifier.height(4.dp))
-                Text(if (a.ingredients.isEmpty()) "未识别到食材，请手动填写" else a.ingredients.joinToString("、"),
-                    fontSize = 11.sp, color = Ink)
-                Spacer(Modifier.height(4.dp))
-                Text(a.note, fontSize = 10.sp, color = MutedInk)
-                // 补份量后才给可解释范围
-                if (a.portionKnown && !a.estimateRangeKcal.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("估算范围：${a.estimateRangeKcal} · 依据：${a.note}", fontSize = 11.sp, color = DeepGreen)
-                }
-            }
-            photo.error?.let {
-                Spacer(Modifier.height(4.dp))
-                Text(it, fontSize = 11.sp, color = WarmOrange)
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(value = photo.portion, onValueChange = onPortionChange,
-                label = { Text("补份量（如：一碗米饭 / 200g）") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.clip(RoundedCornerShape(10.dp)).background(PaleGreen)
-                    .border(1.dp, LineColor, RoundedCornerShape(10.dp))
-                    .clickable(enabled = photo.portion.isNotBlank()) { onConfirmPortion() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text("确认份量看范围", fontSize = 11.sp, color = DeepGreen)
-                }
-                Box(Modifier.clip(RoundedCornerShape(10.dp))
-                    .background(if (photo.ready) DeepGreen else LineColor)
-                    .clickable(enabled = photo.ready) { onSend() }
-                    .padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("确认份量后发送", fontSize = 11.sp, color = Color.White)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun VoiceAndInputBar(
     input: String,
     onInputChange: (String) -> Unit,
@@ -878,9 +674,10 @@ private fun VoiceAndInputBar(
     onTranscriptConfirm: (String) -> Unit,
     onTranscriptChange: (String) -> Unit,
     onDiscardTranscript: () -> Unit,
-    onSpeakReply: () -> Unit,
-    hasReply: Boolean,
-    ttsStatus: String = ""
+    seconds:Int,
+    onCancelMic:()->Unit,
+    player:ReplySpeech,
+    onSpeakReply: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().background(CreamCard)
         .border(1.dp, LineColor, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
@@ -892,7 +689,7 @@ private fun VoiceAndInputBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
-                        voice.recording -> "● 录制中…点击停止"
+                        voice.recording -> "● 录制中 ${seconds}s · 上滑取消"
                         voice.transcribing -> "转写中…"
                         else -> "听写结果："
                     },
@@ -934,13 +731,28 @@ private fun VoiceAndInputBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onMic) {
-                if (voice.transcribing) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = DeepGreen, strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.Mic, contentDescription = "语音",
-                        tint = if (voice.recording) WarmOrange else MutedInk)
+            val mic by androidx.compose.runtime.rememberUpdatedState(onMic)
+            val cancelMic by androidx.compose.runtime.rememberUpdatedState(onCancelMic)
+            val active by androidx.compose.runtime.rememberUpdatedState(voice.recording)
+            Box(Modifier.size(52.dp).pointerInput(voice.transcribing,sending) {
+                if(!voice.transcribing && !sending) awaitEachGesture {
+                    val down=awaitFirstDown()
+                    down.consume()
+                    val stopping=active
+                    mic()
+                    var abort=false
+                    while(true) {
+                        val event=awaitPointerEvent()
+                        val change=event.changes.firstOrNull {it.id==down.id} ?: break
+                        if(change.position.y < down.position.y-48.dp.toPx() || change.isConsumed) abort=true
+                        change.consume()
+                        if(!change.pressed) break
+                    }
+                    if(!stopping && active) { if(abort) cancelMic() else mic() }
                 }
+            },contentAlignment=Alignment.Center) {
+                if(voice.transcribing) CircularProgressIndicator(Modifier.size(20.dp),color=DeepGreen)
+                else Icon(Icons.Default.Mic,contentDescription="按住说话",tint=if(voice.recording) WarmOrange else MutedInk)
             }
             OutlinedTextField(
                 value = input, onValueChange = onInputChange,
@@ -954,24 +766,13 @@ private fun VoiceAndInputBar(
                     tint = if (sending) MutedInk else DeepGreen)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("语音先转写供你确认；失败保留录音与原文，可重试。", fontSize = 10.sp, color = MutedInk)
-            if (hasReply) {
-                Text(if (voice.replyPlaying) "停止播报" else "▶ 播放回复", fontSize = 10.sp, color = DeepGreen,
-                    modifier = Modifier.clickable { onSpeakReply() })
-            }
-        }
-        // 第 06 轮：普通话播报状态码取证（复现第五轮 -7）
-        if (ttsStatus.isNotBlank() && ttsStatus != "引擎就绪") {
-            Spacer(Modifier.height(2.dp))
-            Text("播报状态：$ttsStatus", fontSize = 10.sp,
-                color = if (ttsStatus.contains("失败") || ttsStatus.contains("不可用") || ttsStatus.contains("缺失")) WarmOrange else MutedInk)
-        }
+        Text("按住说话，松开转写，上滑取消。确认文字后发送。", fontSize=10.sp,color=MutedInk)
+        SpeechControls(player,play=onSpeakReply)
     }
 }
 
 /** 从 content:// 读取并按需降采样，避免大图 OOM；在 I/O 线程调用。 */
-private fun loadScaledBitmap(context: android.content.Context, uri: Uri): Bitmap? = try {
+internal fun loadScaledBitmap(context: android.content.Context, uri: Uri): Bitmap? = try {
     val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }

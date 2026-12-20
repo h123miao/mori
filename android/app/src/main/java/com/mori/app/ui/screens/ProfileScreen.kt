@@ -87,6 +87,8 @@ fun ProfileScreen(
     onSignOut: () -> Unit,
     onResetDemo: () -> Unit
 ) {
+    // 第 12 轮：设备管理子页显隐（同一 Profile 内切换，不改动全局导航）
+    val showDeviceManagement = remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState()).padding(20.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("我的", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Ink)
@@ -144,7 +146,27 @@ fun ProfileScreen(
         ReportEntry("年度报告", today.take(4), onOpenReport)
         Spacer(Modifier.height(18.dp))
 
-        WearableSection(repo, accountId)
+        // 第 12 轮：穿戴设备管理入口（绑定/授权/来源/同步/解绑/删除/搭子权限）
+        if (showDeviceManagement.value) {
+            DeviceManagementScreen(repo, onBack = { showDeviceManagement.value = false })
+        } else {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
+                    .border(1.dp, LineColor, RoundedCornerShape(14.dp))
+                    .clickable { showDeviceManagement.value = true }.padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("小米运动健康 · Health Connect", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text("绑定授权 · 数据来源 · 同步记录 · 撤销解绑 · 双搭子权限", fontSize = 11.sp, color = MutedInk)
+                    }
+                    Text("›", fontSize = 20.sp, color = DeepGreen)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            WearableSection(repo, accountId)
+        }
         Spacer(Modifier.height(18.dp))
 
         MemorySection(repo, accountId)
@@ -458,7 +480,7 @@ private fun ReportChip(title: String, sub: String, scopeLabel: String, color: Co
 @Composable
 private fun WearableSection(repo: MoriRepository, accountId: String) {
     if (repo is ApiRepository) {
-        HealthConnectSteps(repo, accountId)
+
         return
     }
     var state by remember { mutableStateOf(WearableState()) }
@@ -508,132 +530,6 @@ private fun WearableSection(repo: MoriRepository, accountId: String) {
         Spacer(Modifier.height(6.dp))
         Text("可模拟：权限拒绝 / 撤回 / 重开 / 无数据。真机读步数由项目组最后实测。",
             fontSize = 10.sp, color = MutedInk)
-    }
-}
-
-@Composable
-private fun HealthConnectSteps(repo: ApiRepository, accountId: String) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    // 第 06 轮：步数 + 睡眠 + 心率 + 血氧 四种读取权限
-    val permissions = remember {
-        setOf(
-            HealthPermission.getReadPermission(StepsRecord::class),
-            HealthPermission.getReadPermission(SleepSessionRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(OxygenSaturationRecord::class)
-        )
-    }
-    var availability by remember { mutableStateOf(HealthConnectClient.getSdkStatus(context)) }
-    var permitted by remember(accountId) { mutableStateOf(false) }
-    var message by remember(accountId) { mutableStateOf("") }
-    var records by remember(accountId) { mutableStateOf<List<com.mori.app.data.WearableRecord>>(emptyList()) }
-    var synchronizing by remember(accountId) { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
-        permitted = permissions.all { it in granted }
-        message = if (permitted) "四项穿戴权限已开启" else "部分权限未授予，未授予的指标不会读取"
-    }
-    androidx.compose.runtime.DisposableEffect(lifecycle, accountId) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
-                availability = HealthConnectClient.getSdkStatus(context)
-                permitted = availability == HealthConnectClient.SDK_AVAILABLE && runCatching {
-                    val granted = HealthConnectClient.getOrCreate(context).permissionController.getGrantedPermissions()
-                    permissions.all { it in granted }
-                }.getOrDefault(false)
-                if (!permitted) records = emptyList()
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    SectionTitle("穿戴数据 · 可追溯")
-    Spacer(Modifier.height(10.dp))
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CreamCard)
-        .border(1.dp, LineColor, RoundedCornerShape(14.dp)).padding(16.dp)) {
-        Text(when (availability) {
-            HealthConnectClient.SDK_AVAILABLE -> if (permitted) "Health Connect 四项权限已授予" else "需要授权步数/睡眠/心率/血氧读取"
-            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "请安装或更新 Health Connect"
-            else -> "此设备当前无法使用 Health Connect（模拟器常用示例数据验收）"
-        }, fontSize = 13.sp, color = Ink)
-        if (availability == HealthConnectClient.SDK_AVAILABLE) {
-            Spacer(Modifier.height(8.dp))
-            if (!permitted) androidx.compose.material3.TextButton(onClick = { launcher.launch(permissions) }) {
-                Text("授权读取四项指标")
-            } else androidx.compose.material3.TextButton(enabled = !synchronizing, onClick = {
-                synchronizing = true
-                scope.launch {
-                    try {
-                        val client = HealthConnectClient.getOrCreate(context)
-                        val granted = client.permissionController.getGrantedPermissions()
-                        if (!permissions.all { it in granted }) {
-                            permitted = false; records = emptyList(); message = "部分权限已撤回，请重新授权"
-                            return@launch
-                        }
-                        val day = java.time.LocalDate.parse(Clock.today())
-                        val zone = java.time.ZoneId.of("Asia/Shanghai")
-                        val start = day.atStartOfDay(zone).toInstant()
-                        val end = java.time.Instant.now()
-                        val range = TimeRangeFilter.between(start, end)
-                        val collected = mutableListOf<com.mori.app.data.WearableRecord>()
-                        fun sourceName(origins: Collection<androidx.health.connect.client.records.metadata.DataOrigin>): String {
-                            val packages = origins.map { it.packageName }.distinct().sorted().joinToString("、")
-                            return if (packages.isBlank()) "Health Connect" else "Health Connect（$packages）".take(160)
-                        }
-                        // 步数
-                        val stepsAgg = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), range))
-                        stepsAgg[StepsRecord.COUNT_TOTAL]?.let { count ->
-                            collected += com.mori.app.data.WearableRecord(day.toString(), "steps", count.toString(),
-                                "步", "wearable", sourceName(stepsAgg.dataOrigins), "hc-steps-$day")
-                        }
-                        // 心率（最近一条）：来源取该条记录自身的 dataOrigin
-                        val hr = client.readRecords(ReadRecordsRequest(HeartRateRecord::class, range))
-                        hr.records.lastOrNull()?.let { record ->
-                            record.samples.lastOrNull()?.let { sample ->
-                                collected += com.mori.app.data.WearableRecord(day.toString(), "heart_rate",
-                                    sample.beatsPerMinute.toString(), "次/分", "wearable",
-                                    sourceName(listOf(record.metadata.dataOrigin)), "hc-hr-$day")
-                            }
-                        }
-                        // 血氧（最近一条）
-                        val oxygen = client.readRecords(ReadRecordsRequest(OxygenSaturationRecord::class, range))
-                        oxygen.records.lastOrNull()?.let { rec ->
-                            collected += com.mori.app.data.WearableRecord(day.toString(), "spo2_percent",
-                                rec.percentage.value.toInt().toString(), "%", "wearable",
-                                sourceName(listOf(rec.metadata.dataOrigin)), "hc-o2-$day")
-                        }
-                        // 睡眠（最近一段，用时长分钟）
-                        val sleeps = client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, range))
-                        sleeps.records.lastOrNull()?.let { rec ->
-                            val minutes = java.time.Duration.between(rec.startTime, rec.endTime).toMinutes()
-                            collected += com.mori.app.data.WearableRecord(day.toString(), "sleep_minutes", minutes.toString(),
-                                "分钟", "wearable", sourceName(listOf(rec.metadata.dataOrigin)), "hc-sleep-$day")
-                        }
-                        records = collected
-                        if (collected.isEmpty()) {
-                            message = "Health Connect 当天暂无可用数据（拒绝/无数据状态）"
-                        } else {
-                            message = when (val saved = repo.importWearableRecords(collected)) {
-                                is ServiceResult.Ok -> "已同步 ${saved.data.accepted} 条，更新 ${saved.data.updated} 条，未变 ${saved.data.unchanged} 条"
-                                is ServiceResult.Err -> "读取成功，同步失败：${saved.message}"
-                            }
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: SecurityException) { permitted = false; records = emptyList(); message = "穿戴权限不可用（可能已撤回）" }
-                    catch (_: Exception) { message = "读取穿戴数据失败，请打开 Health Connect 后重试" }
-                    finally { synchronizing = false }
-                }
-            }) { Text(if (synchronizing) "正在读取和同步" else "读取并同步四项指标") }
-        }
-        // 逐条显示：日期 / 指标 / 数值+单位 / 来源
-        records.forEach { rec ->
-            val unitPart = if (rec.unit.isBlank()) "" else " ${rec.unit}"
-            Spacer(Modifier.height(4.dp))
-            Text("· ${rec.day} · ${metricLabel(rec.metricKey)}：${rec.value}$unitPart · ${rec.sourceName}",
-                fontSize = 11.sp, color = MutedInk)
-        }
-        if (message.isNotBlank()) { Spacer(Modifier.height(6.dp)); Text(message, fontSize = 12.sp, color = MutedInk) }
     }
 }
 

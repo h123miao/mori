@@ -49,34 +49,31 @@ internal fun JournalPictures(entryId:String){
     var preview by remember(dir){mutableStateOf<File?>(null)}
     var error by remember {mutableStateOf("")}
     val scope=rememberCoroutineScope()
-    val choose=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
-        if(uri!=null && files.size<3 && uri.scheme=="content")scope.launch{
+    var saving by remember {mutableStateOf(false)}
+    fun addImage(read:()->android.graphics.Bitmap?) {
+        if(files.size>=3 || saving)return
+        saving=true
+        scope.launch {
             val photo=withContext(Dispatchers.IO){
                 dir.mkdirs()
-                val file=File(dir,"${System.currentTimeMillis()}.img")
-                runCatching{
-                    context.contentResolver.openInputStream(uri)!!.use{input->
-                        file.outputStream().use{output->
-                            val buf=ByteArray(8192)
-                            var n=0
-                            while(true){
-                                val size=input.read(buf)
-                                if(size<0)break
-                                n+=size
-                                require(n<=12*1024*1024)
-                                output.write(buf,0,size)
-                            }
-                        }
-                    }
-                    val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                    BitmapFactory.decodeFile(file.path,opts)
-                    require(opts.outWidth>0 && opts.outHeight>0)
+                val file=File(dir,java.util.UUID.randomUUID().toString()+".img")
+                runCatching {
+                    val image=requireNotNull(read())
+                    file.outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,it)) }
                     file
                 }.onFailure{file.delete()}.getOrNull()
             }
-            if(photo!=null){files=files+photo;error=""}else error="请选择 12 MB 以内的有效图片"
+            saving=false
+            if(photo!=null){files=files+photo;error=""}else error="无法保存，请重新选择有效照片"
         }
     }
+    val choose=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+        if(uri?.scheme=="content")addImage {loadScaledBitmap(context,uri)}
+    }
+    val camera=rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()){image->
+        if(image!=null)addImage {image}
+    }
+    if(files.size<3)TextButton(enabled=!saving,onClick={runCatching{camera.launch(null)}.onFailure{error="相机不可用"}}){Text("拍照添加")}
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
         files.forEach { file ->
             Photo(file,Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).clickable{preview=file})

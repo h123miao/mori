@@ -95,6 +95,9 @@ class Report(BaseModel):
     example_rows: list[ReportRow] = Field(default_factory=list)
     has_example_data: bool = False
     has_journal_data: bool = False
+    # 第 12 轮：目标/上期回顾/下阶段规划/缺失指标，作为顶层增强字段，不改动 sections 列表。
+    enhancements: dict[str, Any] = Field(default_factory=dict)
+    missing_data_count: int = 0
 
 
 class AnimalOption(BaseModel):
@@ -610,6 +613,14 @@ class TopicIn(BaseModel):
         return self
 
 
+class HotspotSourceOut(BaseModel):
+    name: str
+    category: str
+    supported: bool
+    site: Optional[str] = None
+    note: Optional[str] = None
+
+
 class TopicSettingsOut(BaseModel):
     """外部兴趣请求开关：关闭后只展示已缓存/示例来源，不发起新请求。"""
     external_requests_enabled: bool = True
@@ -758,12 +769,13 @@ class SynthesizeOut(BaseModel):
 class TranscriptConfirmIn(BaseModel):
     transcript_id: str
     request_id: str
-    mode: Literal["physical", "psychological"]
+    mode: Literal["physical", "psychological", "group"]
     # 第九轮：用户可编辑转写草稿；确认时提交修订稿。留空时回退到原始转写文本。
     edited_text: Optional[str] = None
 
 
 class TranscriptConfirmOut(BaseModel):
+    journal_anchor_id: str | None = None
     # message 保留为兼容字段：落库的用户修订稿（speaker=user）。
     message: Message
     # 第九轮：确认后进入原会话对话生成链，返回真实搭子回复与整段历史。
@@ -806,3 +818,115 @@ class ResumeReminderOut(BaseModel):
     id: str
     status: ReminderStatus
     events: list[ReminderEventOut] = Field(default_factory=list)
+
+
+# ---------- 第十二轮：运动健康真实接入 ----------
+
+class HealthConnectionOut(BaseModel):
+    status: str                       # unbound | connected | revoked
+    provider: str = "none"            # none | health_connect | huawei_health_kit
+    source_name: Optional[str] = None
+    external_account: Optional[str] = None
+    authorized_scopes: list[str] = Field(default_factory=list)
+    physical_access: bool = True
+    psychological_access: bool = True
+    last_sync_at: Optional[str] = None
+    last_sync_status: Optional[str] = None
+    revoked_at: Optional[str] = None
+    can_read_physical: bool = False
+    can_read_psychological: bool = False
+    note: Optional[str] = None
+
+
+class HealthConnectIn(BaseModel):
+    provider: Literal["health_connect", "huawei_health_kit"] = "health_connect"
+    source_name: str = "Health Connect"
+    external_account: Optional[str] = None
+    authorized_scopes: list[str] = Field(default_factory=list)
+    physical_access: bool = True
+    psychological_access: bool = True
+
+
+class HealthAccessIn(BaseModel):
+    physical_access: Optional[bool] = None
+    psychological_access: Optional[bool] = None
+
+
+class HealthMetricCapability(BaseModel):
+    metric_key: str
+    label: str
+    scope: str
+    unit: str
+    open_level: str
+    huawei_support: str
+    huawei_data_type: str
+    manual_entry_allowed: bool
+
+
+class HealthSyncIn(BaseModel):
+    records: list[WearableRecordIn] = Field(default_factory=list)
+    mode: Literal["incremental", "backfill"] = "incremental"
+
+
+class HealthSyncOut(BaseModel):
+    ok: bool
+    reason: Optional[str] = None
+    run_id: Optional[str] = None
+    accepted: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    status: Optional[str] = None
+
+
+class HealthObservationOut(BaseModel):
+    day: str
+    metric_key: str
+    label: str
+    value: Optional[Union[int, float, str]] = None
+    unit: str = ""
+    source: str
+    source_name: Optional[str] = None
+    data_kind: str = "observed"       # observed | missing | demo
+    collected_at: Optional[str] = None
+    timezone: Optional[str] = None
+    authorization_scope: Optional[str] = None
+
+
+class HealthSyncRunOut(BaseModel):
+    id: str
+    status: str
+    accepted: int
+    updated: int
+    unchanged: int
+    mode: str
+    created_at: str
+    note: Optional[str] = None
+
+
+class HealthDeleteIn(BaseModel):
+    metric_key: Optional[str] = None
+    day: Optional[str] = None
+
+
+class HealthDeleteOut(BaseModel):
+    deleted: int
+
+
+class ExamPromptOut(BaseModel):
+    eligible: bool
+    reason: Optional[str] = None
+    suggested_question: Optional[str] = None
+    signals: list[str] = Field(default_factory=list)
+    task_id: Optional[str] = None
+
+
+class HealthCapabilityListOut(BaseModel):
+    items: list[HealthMetricCapability] = Field(default_factory=list)
+
+
+class HealthObservationListOut(BaseModel):
+    items: list[HealthObservationOut] = Field(default_factory=list)
+
+
+class HealthSyncRunListOut(BaseModel):
+    items: list[HealthSyncRunOut] = Field(default_factory=list)

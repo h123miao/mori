@@ -12,8 +12,8 @@ android {
         applicationId = "com.mori.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.3.0-r11-test"
+        versionCode = 12
+        versionName = "0.3.1-r12-test"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }

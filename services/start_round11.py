@@ -22,6 +22,7 @@ def main():
                 sys.exit(f"Port {port} is occupied. Check existing services first.")
     api_env = dict(os.environ, MORI_COMPANION_URL=f"http://127.0.0.1:{ports[1]}")
     api_env.setdefault("MORI_RSS_AUTOSCRAPE", "1")
+    api_env.setdefault("MORI_HOTSPOTS_AUTOSCRAPE", "1")
     if api_env.get("DEEPSEEK_API_KEY"):
         api_env.setdefault("MORI_COMPANION_DEFAULT_PROVIDER", "deepseek")
     children = []

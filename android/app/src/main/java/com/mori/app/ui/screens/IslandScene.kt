@@ -16,7 +16,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -37,6 +39,83 @@ private val floors=listOf(
 private val blooms=listOf("🌻","🍄","🪷","⭐","🌳")
 private val growthTitles=listOf("运动 · 向日葵","心情 · 蘑菇","喝水 · 荷花","睡眠 · 星光","森愿树")
 
+// 第 14 轮：轨迹里的「碰面」——一只小动物到达某个地方，并和另一只小动物交流（有对话）。
+private data class Encounter(val a:String,val b:String,val region:Int,val visit:Visit){
+    /** 两只小动物当时是否都在这个地点：positions 为空（旧数据）时按事件区域判定。 */
+    fun atSamePlace():Boolean{
+        val p=visit.positions
+        if(p.isEmpty())return true
+        return (p[a] ?: region)==region && (p[b] ?: region)==region
+    }
+}
+
+/** 从已揭示的轨迹中找出「到某地 + 和另一只小动物交流」的时刻。
+ *  单人散步（actors==1）或没有对话（lines 为空）不算互动，不伪造相遇。 */
+private fun encountersOf(route:List<Visit>):List<Encounter> =
+    route.filter{it.actors.size>=2 && it.lines.isNotEmpty()}
+        .map{v->Encounter(v.actors[0],v.actors[1],v.region,v)}
+        .filter{it.atSamePlace()}
+
+/** 两只头像相向靠近、轻碰一下再弹回，让用户一眼看出「他们互动了」。
+ *  纯前端动画：只读取真实 Visit，不改数据、不生成虚构相遇。 */
+@Composable
+private fun EncounterBump(enc:Encounter,members:Map<String,AnimalOption>,size:Dp,label:Boolean=true){
+    var touching by remember(enc.visit.id){mutableStateOf(false)}
+    LaunchedEffect(enc.visit.id){
+        delay(200)
+        repeat(2){touching=true;delay(430);touching=false;delay(560)}
+    }
+    val bump by animateFloatAsState(if(touching)1f else 0f,
+        spring(dampingRatio=Spring.DampingRatioMediumBouncy,stiffness=Spring.StiffnessMediumLow),label="bump")
+    val gap=size*.62f*(1f-bump)          // 碰上时两只头像贴到一起
+    val tilt=9f*bump
+    val pop=1f+.1f*bump
+    Column(horizontalAlignment=Alignment.CenterHorizontally){
+        Box(Modifier.width(size*2.5f).height(size*1.15f),contentAlignment=Alignment.Center){
+            AnimalArt(enc.a,Modifier.size(size).offset(x=-gap)
+                .graphicsLayer{rotationZ=-tilt;scaleX=pop;scaleY=pop}
+                .clip(CircleShape).background(CreamCard).border(1.dp,DeepGreen,CircleShape),
+                members[enc.a]?.emoji.orEmpty())
+            AnimalArt(enc.b,Modifier.size(size).offset(x=gap)
+                .graphicsLayer{rotationZ=tilt;scaleX=pop;scaleY=pop}
+                .clip(CircleShape).background(CreamCard).border(1.dp,Color(0xFF43718B),CircleShape),
+                members[enc.b]?.emoji.orEmpty())
+            if(bump>.6f)Text("✨",fontSize=(size.value*.5f).sp,modifier=Modifier.offset(y=-size*.42f))
+        }
+        if(label)Text("✦ ${districts[enc.region]} · ${members[enc.a]?.nameCn ?: enc.a}和${members[enc.b]?.nameCn ?: enc.b}碰面了",
+            fontSize=11.sp,color=DeepGreen,fontWeight=FontWeight.Bold,
+            modifier=Modifier.clip(RoundedCornerShape(9.dp)).background(Cream.copy(.94f))
+                .padding(horizontal=8.dp,vertical=3.dp))
+    }
+}
+
+/**
+ * 第 15 轮：把说话气泡贴到 line.actor 的头像旁边，尖角指向头像中心。
+ * 位置由 DistrictScene 依据 floors / 底部访客行算出后用 Modifier.offset 传入；
+ * 这里只负责气泡本身、尖角方向和把实测尺寸回传给外层做边界收拢。
+ * 不新增数据、不改逐句回放节奏（仍为 3400ms/句）。
+ */
+@Composable
+private fun ActorSpeechBubble(name:String,text:String,caption:String,above:Boolean,tail:Dp,width:Dp,
+                              onSize:(IntSize)->Unit,modifier:Modifier=Modifier){
+    Box(modifier.width(width).wrapContentHeight().onSizeChanged(onSize)){
+        // 尖角先画：外半截露出、内半截被气泡底色盖住，形成指向头像的小三角
+        Box(Modifier.size(12.dp)
+            .align(if(above) Alignment.BottomStart else Alignment.TopStart)
+            .offset(x=tail-6.dp,y=if(above)6.dp else (-6).dp)
+            .graphicsLayer{rotationZ=45f}
+            .background(CreamCard)
+            .border(1.5.dp,DeepGreen,RoundedCornerShape(2.dp)))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CreamCard)
+            .border(1.5.dp,DeepGreen,RoundedCornerShape(16.dp))
+            .padding(horizontal=11.dp,vertical=9.dp)){
+            Text("$name  说  ·  $caption",fontSize=11.sp,color=MintText)
+            Spacer(Modifier.height(3.dp))
+            Text(text,color=Ink,fontSize=14.sp,lineHeight=20.sp)
+        }
+    }
+}
+
 @Composable
 internal fun IslandMap(data:Island,ids:List<String>,members:Map<String,AnimalOption>,large:Boolean,route:List<Visit>,
                        progress:Float,go:(Int)->Unit,expand:()->Unit){
@@ -54,6 +133,9 @@ internal fun IslandMap(data:Island,ids:List<String>,members:Map<String,AnimalOpt
         BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer{scaleX=zoom;scaleY=zoom;translationX=pan.x;translationY=pan.y}){
             val w=maxWidth
             val h=maxHeight
+            // 第 14 轮：当前回放进度里最近的一次「碰面」，用于头像碰一下与互动提示。
+            val meet=encountersOf(route).lastOrNull()
+            val meetIds=meet?.let{setOf(it.a,it.b)} ?: emptySet()
             Image(painterResource(R.drawable.island_map),"森屿岛",Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
             centers.forEachIndexed { n,(x,y) ->
                 Box(Modifier.offset(w*x-w*.17f,h*y-h*.15f).size(w*.34f,h*.34f).clickable{go(n)})
@@ -78,8 +160,18 @@ internal fun IslandMap(data:Island,ids:List<String>,members:Map<String,AnimalOpt
                 val ax by animateFloatAsState(x,tween(950),label="x")
                 val ay by animateFloatAsState(y,tween(950),label="y")
                 AnimalArt(id,Modifier.offset(w*ax+(if(i==0) -35 else 0).dp,h*ay-22.dp)
-                    .size(38.dp).clip(CircleShape).background(CreamCard).border(1.dp,if(i==0) DeepGreen else MintText,CircleShape)
+                    .size(38.dp).clip(CircleShape).background(CreamCard)
+                    .border(1.dp,if(id in meetIds) Color(0xFFD98A5B) else if(i==0) DeepGreen else MintText,CircleShape)
                     .clickable{go(target)},members[id]?.emoji.orEmpty())
+            }
+            // 轨迹走到某地、两只小动物交流时：让它们的头像碰一下，并标出相遇地点与对象。
+            if(large && meet!=null){
+                val (mx,my)=centers[meet.region]
+                Box(Modifier.offset(w*mx-52.dp,h*my-82.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(Cream.copy(.93f))
+                    .border(1.dp,LineColor,RoundedCornerShape(16.dp)).padding(5.dp)){
+                    EncounterBump(meet,members,32.dp)
+                }
             }
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)){Tag(if(large)"收起" else "放大"){expand()}}
@@ -119,7 +211,16 @@ internal fun DistrictScene(region:Int,data:Island,members:Map<String,AnimalOptio
     val active=if(focus!=null || show && line!=null)event else null
     val positions=active?.positions?.takeIf { it.isNotEmpty() } ?: data.locations
     val visitors=positions.filterValues{it==region}.keys-residents.toSet()
+    // 第 14 轮：正在看/回放的这段若是一次交流，也让两位当事人头像碰一下。
+    val activeEncounter=active?.takeIf{it.actors.size>=2 && it.lines.isNotEmpty()}?.let{
+        Encounter(it.actors[0],it.actors[1],it.region,it)
+    }
     var weatherOpen by remember{mutableStateOf(false)}
+    // 第 15 轮：说话者若不是本区居民，气泡贴到底部访客行对应头像上方。
+    // 排序与下方 Row 完全一致（说话者优先），保证尖角指向真实头像。
+    val orderedVisitors=visitors.sortedByDescending{it==line?.actor}
+    // 气泡实测尺寸：文本长短不固定，先量再定位，避免固定高度把气泡推出场景。
+    var bubbleSize by remember{mutableStateOf(IntSize.Zero)}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(if(region==4).80f else .49f)){
             val w=maxWidth
@@ -155,13 +256,10 @@ internal fun DistrictScene(region:Int,data:Island,members:Map<String,AnimalOptio
                     text={Text("天气来自${data.source}。你可以在当天手账的「感受」中记录心情，小岛会随之变化。")},
                     confirmButton={TextButton(onClick={weatherOpen=false}){Text("知道了")}})
             }
-            if(show && line!=null) {
-                Column(Modifier.align(Alignment.TopCenter).padding(top=64.dp).fillMaxWidth(.88f).clip(RoundedCornerShape(20.dp))
-                    .background(CreamCard.copy(alpha=.97f)).padding(11.dp)){
-                    Text((if(isLive)"正在聊" else if(unseen && focus==null)"未读回放" else "回放")+"   ${event.time}  ·  ${members[line.actor]?.nameCn.orEmpty()}",
-                        fontSize=12.sp,color=MintText)
-                    Text(line.text,color=Ink,fontSize=14.sp,lineHeight=19.sp)
-                }
+            if(activeEncounter!=null)Box(Modifier.align(Alignment.BottomStart).padding(start=8.dp,bottom=64.dp)
+                .clip(RoundedCornerShape(16.dp)).background(Cream.copy(.9f))
+                .border(1.dp,LineColor,RoundedCornerShape(16.dp)).padding(6.dp)){
+                EncounterBump(activeEncounter,members,38.dp)
             }
             residents.forEachIndexed { i,id ->
                 val a=members[id]
@@ -169,15 +267,26 @@ internal fun DistrictScene(region:Int,data:Island,members:Map<String,AnimalOptio
                 val present=(positions[id] ?: region)==region
                 val side=w*.255f
                 Column(Modifier.offset(w*x-w*.14f,h*y-side).width(w*.28f),horizontalAlignment=Alignment.CenterHorizontally){
-                    if(present) AnimalArt(id,Modifier.size(side).clickable{profile(id)}) else Spacer(Modifier.size(side))
+                    // 第 15 轮：说话者的头像同时描橘边、轻微放大，和名字标签高亮保持一致
+                    val speaking=show && line?.actor==id
+                    if(present) AnimalArt(id,Modifier.size(side)
+                        .graphicsLayer{val s=if(speaking)1.08f else 1f;scaleX=s;scaleY=s}
+                        .clip(CircleShape).background(CreamCard)
+                        .border(2.dp,if(speaking)Color(0xFFD98A5B) else LineColor,CircleShape)
+                        .clickable{profile(id)}) else Spacer(Modifier.size(side))
                     Tag(a?.nameCn.orEmpty() + if(present)"  ›" else " · 外出",line?.actor==id && show){profile(id)}
                 }
             }
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)){
-                visitors.sortedByDescending{ it==line?.actor }.forEach { id ->
+                orderedVisitors.forEach { id ->
+                    val speaking=show && line?.actor==id
                     Column(Modifier.clickable{profile(id)},horizontalAlignment=Alignment.CenterHorizontally){
-                        AnimalArt(id,Modifier.size(55.dp),members[id]?.emoji.orEmpty())
+                        AnimalArt(id,Modifier.size(55.dp)
+                            .graphicsLayer{val s=if(speaking)1.08f else 1f;scaleX=s;scaleY=s}
+                            .clip(CircleShape).background(CreamCard)
+                            .border(2.dp,if(speaking)Color(0xFFD98A5B) else LineColor,CircleShape),
+                            members[id]?.emoji.orEmpty())
                         Tag(members[id]?.nameCn ?: id,show && line?.actor==id){profile(id)}
                     }
                 }
@@ -187,6 +296,41 @@ internal fun DistrictScene(region:Int,data:Island,members:Map<String,AnimalOptio
             }
             if(region!=4)repeat(data.growth[region].coerceIn(0,5)){i->
                 Text(blooms[region],Modifier.offset(w*(.3f+.07f*i),h*.825f),fontSize=17.sp)
+            }
+            // 第 15 轮：气泡贴到 line.actor 的头像旁（居民用 floors，访客用底部横排），
+            // 上下方向按头像在场景的位置决定，并做左右/上下边界收拢；尖角恒指向头像中心。
+            if(show && line!=null){
+                val actor=line.actor
+                // 只有「当时确实在本区」的居民才用 floors 锚点；外出但仍被列为发言人的异常数据
+                // 退回底部访客行，不把气泡指到空位上。
+                val ri=residents.indexOf(actor).takeIf{it>=0 && (positions[actor] ?: region)==region} ?: -1
+                val anchorX:Dp
+                val anchorY:Dp
+                val avatar:Dp
+                val above:Boolean
+                if(ri>=0){
+                    val (fx,fy)=floors[region][ri]
+                    val side=w*.255f
+                    anchorX=w*fx                 // 居民列宽 .28w、左偏 .14w → 头像中心恰在 w*fx
+                    anchorY=h*fy-side*.5f          // 列顶 h*fy-side，头像中心下移 side*.5f
+                    avatar=side
+                    above=anchorY>h*.52f         // 下半部 → 气泡在上方
+                }else{
+                    val vi=orderedVisitors.indexOf(actor).coerceAtLeast(0)
+                    anchorX=w*.5f+88.dp*(vi-(orderedVisitors.size-1)/2f)
+                    anchorY=h-52.dp
+                    avatar=55.dp
+                    above=true
+                }
+                val bubbleW=minOf(206.dp,w*.56f)
+                val bubbleH=with(LocalDensity.current){bubbleSize.height.toDp()}
+                val left=(anchorX-bubbleW*.5f).coerceIn(8.dp,(w-bubbleW-8.dp).coerceAtLeast(8.dp))
+                val wanted=if(above) anchorY-avatar*.5f-bubbleH-12.dp else anchorY+avatar*.5f+12.dp
+                val top=wanted.coerceIn(52.dp,(h-bubbleH-8.dp).coerceAtLeast(52.dp))
+                val tail=(anchorX-left).coerceIn(18.dp,bubbleW-18.dp)
+                val phase=if(isLive)"正在聊" else if(unseen && focus==null)"未读回放" else "回放"
+                ActorSpeechBubble(members[actor]?.nameCn ?: actor,line.text,"$phase  ${event?.time.orEmpty()}",
+                    above,tail,bubbleW,{bubbleSize=it},Modifier.offset(left,top))
             }
         }
         Column(Modifier.padding(horizontal=16.dp,vertical=10.dp)){
