@@ -21,8 +21,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from . import animals, clock, island, island_story, store
-from .auth import current_user, fail
+from .. import animals, clock, island, island_story, store
+from ..auth import current_user, fail
 
 router = APIRouter()
 
@@ -79,6 +79,9 @@ RELATION_STATES = ("初识", "朋友", "误会", "和好", "共同计划")
 def initialize() -> None:
     with store.db() as conn:
         conn.executescript(SCHEMA)
+    # R12-01：同一应用启动流程内建立人生书与记忆表（r12_life_ 前缀）。
+    from . import schema as _schema
+    _schema.initialize()
 
 
 def _now() -> date:
@@ -202,9 +205,7 @@ def relation_state(user_id: str, pair: list[str], a: str, b: str) -> dict[str, A
             "AND actors LIKE ? AND actors LIKE ? AND kind='dialogue'",
             (user_id, day, f'%"{a}"%', f'%"{b}"%'),
         ).fetchone()["c"]
-        row = conn.execute("SELECT * FROM island_relations WHERE user_id=? AND pair=? AND a=? AND b=?",
-                           (user_id, key, a, b)).fetchone()
-        score = facts + (row["score"] if row else 0)
+        score = facts
         # 依据共同经历次数自然推进；误会→和好→共同计划。
         if score < 2:
             state = "初识"
@@ -216,11 +217,6 @@ def relation_state(user_id: str, pair: list[str], a: str, b: str) -> dict[str, A
             state = "和好"
         else:
             state = "共同计划"
-        conn.execute(
-            "INSERT INTO island_relations(user_id,pair,a,b,state,score,updated_day) VALUES(?,?,?,?,?,?,?) "
-            "ON CONFLICT(user_id,pair,a,b) DO UPDATE SET state=excluded.state,score=excluded.score,updated_day=excluded.updated_day",
-            (user_id, key, a, b, state, score, day),
-        )
     return {"a": a, "b": b, "state": state, "shared_events": score, "day": day}
 
 

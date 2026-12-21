@@ -12,7 +12,7 @@ val occupations = listOf("晨跑领队","草地邮差","牧场织工","种子观
     "浅滩救生员","游泳教练","石头收藏家","池塘乐手","夜班编辑","图书管理员","萤火虫摄影师","山谷巡护员")
 data class IslandLine(val actor:String, val text:String)
 data class Visit(val id:String, val time:String, val region:Int, val title:String, val category:String,
-                 val actors:List<String>, val lines:List<IslandLine>, val positions:Map<String,Int> = emptyMap())
+                 val actors:List<String>, val lines:List<IslandLine>, val positions:Map<String,Int> = emptyMap(), val entries:Map<String,String> = emptyMap())
 data class MemoryVisit(val day:String,val title:String,val actors:List<String>,val time:String)
 data class Island(val date:String, val weather:String,val source:String,val growth:List<Int>,
                   val events:List<Visit>,val locations:Map<String,Int>,val diaries:Map<String,String>,val pair:List<String> = emptyList(),
@@ -31,7 +31,8 @@ internal fun parseIsland(o:JSONObject):Island {
             Visit(e.getString("id"), e.getString("time"),e.getInt("region").also { require(it in 0..4) },
                 e.getString("title"),e.getString("category"),List(ids.length()){ids.getString(it)},
                 (e.optJSONArray("lines") ?: JSONArray()).objects().map { IslandLine(it.getString("actor"),it.getString("text")) },
-                e.optJSONObject("positions")?.let { p -> p.keys().asSequence().associateWith { p.getInt(it).coerceIn(0,4) } }.orEmpty())
+                e.optJSONObject("positions")?.let { p -> p.keys().asSequence().associateWith { p.getInt(it).coerceIn(0,4) } }.orEmpty(),
+                e.optJSONObject("entries")?.let { notes -> notes.keys().asSequence().associateWith { notes.getString(it) } }.orEmpty())
         }.sortedBy { it.time },
         positions.keys().asSequence().associateWith { positions.getInt(it).coerceIn(0,4) },
         books.keys().asSequence().associateWith { books.getString(it) }, strings(o,"pair"),

@@ -19,6 +19,7 @@ import com.mori.app.R
 import com.mori.app.data.*
 import com.mori.app.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -99,10 +100,10 @@ internal fun ExploreScreen(repo:MoriRepository, owner:String, initial:String?, c
                 Views(observer){observer=it}
                 if(!observer) Block("只读观察"){
                     AnimalArt("07",Modifier.size(112.dp).align(Alignment.CenterHorizontally))
-                    Text("切换到上帝视角，查看居民相遇时的两本日记和时光预演。")
+                    Text("查看岛民公开相遇和日记对照，或预演另一条时间线。未获授权的内容保持私密。")
                     Tag("切换到上帝视角",true){observer=true}
                 } else if(section==1) Relations(repo,profiles){current=it}
-                else TimeBudget()
+                else TimeBudget(repo)
             }
         }
     }
@@ -179,16 +180,87 @@ private fun Views(observer:Boolean,change:(Boolean)->Unit) {
 }
 
 @Composable
-private fun TimeBudget(){
-    var days by remember {mutableIntStateOf(7)}
-    Image(painterResource(R.drawable.wishing_tree),"森愿树",Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(20.dp)),contentScale=ContentScale.Crop)
-    Block("另一条时间线"){
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf(7,30,365).forEach {n-> Tag("$n 天",days==n){days=n}}
+private fun TimeBudget(repo:MoriRepository){
+    var days by remember { mutableIntStateOf(7) }
+    var sims by remember(repo) { mutableStateOf(listOf<JSONObject>()) }
+    var message by remember(repo) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf("") }
+    var stop by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<String?>(null) }
+    val scope=rememberCoroutineScope()
+    val api=repo as? ApiRepository
+    suspend fun reload(){
+        val result=api?.simulations() ?: return
+        if(result is ServiceResult.Err){message=result.message;sims=emptyList();return}
+        val rows=result.getOrNull()?.optJSONArray("items") ?: JSONArray()
+        sims=List(rows.length()){rows.getJSONObject(it)}.reversed()
+    }
+    fun run(id:String?){
+        if(api==null || busy) return
+        busy=true; stop=false; message=""
+        scope.launch{
+            try {
+                val initial=if(id==null) api.newSimulation(days) else api.simAction(id,"resume")
+                if(initial is ServiceResult.Err){message=initial.message;return@launch}
+                val key=initial.getOrNull()?.optJSONObject("data")?.optString("id").orEmpty()
+                if(key.isBlank()){message="未取得模拟编号";return@launch}
+                running=key
+                while(!stop){
+                    val next=api.simAction(key,"run")
+                    if(next is ServiceResult.Err){message=next.message;break}
+                    val updated=next.getOrNull()?.optJSONObject("data") ?: break
+                    sims=listOf(updated)+sims.filterNot{it.optString("id")==key}
+                    if(updated.optString("status")=="completed") break
+                    delay(100)
+                    if(stop) break
+                    val resumed=api.simAction(key,"resume")
+                    if(resumed is ServiceResult.Err){message=resumed.message;break}
+                }
+            } finally { running="";busy=false;reload() }
         }
-        Text("全岛上限  ${days*32} 场",fontSize=24.sp,color=DeepGreen)
-        Text("按全岛每日最多 32 场预演。两位搭子当前每天共安排 9 场，$days 天共 ${days*9} 场。")
-        Text("仅计算场次，不调用模型或写入日记。",color=MutedInk)
+    }
+    LaunchedEffect(repo){reload()}
+    Image(painterResource(R.drawable.wishing_tree),"森愿树",Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(20.dp)),contentScale=ContentScale.Crop)
+    Block("另一条时间线"){
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            listOf(7,30,365).forEach {n-> Tag("$n 天",days==n){if(!busy) days=n}}
+        }
+        Text("全岛上限  ${days*32} 场",fontSize=23.sp,color=DeepGreen)
+        Text("每天最多 32 场。只在本地模拟，不调用付费模型，不改写正式岛的日记。",color=MutedInk)
+        if(api==null) Text("切换到真实服务后可运行模拟。")
+        else Button({confirm=""},enabled=!busy){Text("开始模拟")}
+        if(message.isNotBlank())Text(message,color=Ink)
+    }
+    for(sim in sims){
+        val id=sim.getString("id")
+        val done=sim.getInt("completed_days")
+        val count=sim.getInt("days")
+        Block("$count 天 · "+when{done==count->"已完成";id==running->"推演中";else->"待继续"}){
+            Text("已模拟 $done 天 · 相遇 ${sim.getInt("event_count")} 场")
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(id==running) Tag(if(stop)"暂停中" else "暂停",true){stop=true}
+                if(!busy && done<count) Tag("继续",true){run(id)}
+                if(!busy) Tag("清理",false){confirm=id}
+            }
+        }
+    }
+    confirm?.let{key->
+        AlertDialog(onDismissRequest={confirm=null},
+            title={Text(if(key.isBlank()) "模拟 $days 天的岛上生活？" else "清理这条时间线？")},
+            text={Text(if(key.isBlank()) "本地规则推演，费用 0 元。离开页面后可回来继续。" else "将删除这次模拟的事件、日记与记忆，正式岛保持不变。")},
+            dismissButton={TextButton({confirm=null}){Text("取消")}},
+            confirmButton={TextButton({
+                confirm=null
+                if(key.isBlank()) run(null) else if(api!=null && !busy){
+                    busy=true
+                    scope.launch{try{
+                        val r=api.removeSimulation(key)
+                        message=if(r is ServiceResult.Err)r.message else "模拟已清理"
+                        reload()
+                    }finally{busy=false}}
+                }
+            }){Text("确定")}})
     }
 }
 
@@ -224,11 +296,11 @@ private fun Relations(repo:MoriRepository,profiles:Map<String,JSONObject>,open:(
             var selected by remember(day){mutableStateOf(visits.last().id)}
             val event=visits.find{it.id==selected}?:visits.last()
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                visits.forEach {v->Tag(v.actors.joinToString("与"){name(it)},v.id==event.id){selected=v.id}}
+                visits.forEach {v->Tag(v.time+" "+v.actors.joinToString("与"){name(it)},v.id==event.id){selected=v.id}}
             }
             Block(event.title){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
-                    event.actors.take(2).forEach{key->
+                    event.actors.forEach{key->
                         Column(Modifier.clickable(enabled=key in profiles){open(key)},horizontalAlignment=Alignment.CenterHorizontally) {
                             AnimalArt(key,Modifier.size(96.dp));Text(name(key))
                         }
@@ -244,8 +316,8 @@ private fun Relations(repo:MoriRepository,profiles:Map<String,JSONObject>,open:(
 @Composable
 private fun EncounterNotes(data:Island,event:Visit,observer:Boolean,name:(String)->String){
     event.lines.forEach{Text(name(it.actor)+"  "+it.text,color=Ink)}
-    if(observer) event.actors.take(2).forEach{actor->
-        val note=data.diaries[actor]?.lineSequence()?.firstOrNull{it.startsWith(event.time)}
+    if(observer) event.actors.forEach{actor->
+        val note=event.entries[actor]
         Text(name(actor)+"的日记",fontWeight=FontWeight.Bold,color=DeepGreen)
         Text(note?:"当天还没有写下这次相遇。",color=MutedInk)
     }

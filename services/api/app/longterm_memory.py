@@ -180,7 +180,7 @@ def recall(user_id: str, role: str, *, limit: int = 8, today: str | None = None,
         scopes.add(role)
         scopes.add("shared")
     elif role == "group":
-        scopes |= {"physical", "psychological", "shared"}
+        scopes = {"shared"}  # group only receives explicitly approved summaries
     with store.db() as conn:
         rows = conn.execute(
             "SELECT * FROM lt_memories WHERE user_id=? AND deleted=0", (user_id,)
@@ -291,6 +291,8 @@ def grant_share(user_id: str, memory_id: str, audience: str) -> dict[str, Any]:
                          (memory_id, user_id)).fetchone()
         if not r:
             fail(404, "not_found", "记忆不存在或已删除")
+        if r["scope"] != "shared" and r["category"] != "shared_experience":
+            fail(400, "summary_required", "请先创建独立共享摘要，不可转发专属记忆")
         conn.execute("INSERT OR REPLACE INTO lt_shared_grants(user_id,memory_id,audience,created_at,revoked) "
                      "VALUES(?,?,?,?,0)", (user_id, memory_id, audience, store.now_iso()))
         if r["scope"] != "shared":

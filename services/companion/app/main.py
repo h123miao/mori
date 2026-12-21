@@ -77,6 +77,9 @@ def _error(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
 
 
+from .island_minds import router as island_minds_router
+app.include_router(island_minds_router)
+
 @app.exception_handler(RequestValidationError)
 async def validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
     fields = [str(e.get("loc", ("?",))[-1]) for e in exc.errors()[:5]]

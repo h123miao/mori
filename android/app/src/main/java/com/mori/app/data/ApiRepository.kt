@@ -466,7 +466,14 @@ class ApiRepository(
     suspend fun estimateMeal(name:String,grams:Double) = servicePost("/v1/meals/estimate",
         JSONObject().put("name",name).put("grams",grams).toString()) { it }
 
-    suspend fun island(day: String) = serviceGet("/v1/island?date=$day") { parseIsland(it) }
+    suspend fun island(day: String) = serviceGet("/v1/island/v2/home?day=$day") { parseIsland(it) }
+
+    suspend fun simulations() = serviceGet("/v1/island/v2/simulations") { it }
+    suspend fun newSimulation(days:Int) = servicePost("/v1/island/v2/simulations",
+        JSONObject().put("days",days).put("mode","local").toString()) { it }
+    suspend fun simAction(id:String,action:String) = servicePost("/v1/island/v2/simulations/$id/$action",
+        if(action=="run") """{"steps":5}""" else "{}") { it }
+    suspend fun removeSimulation(id:String) = serviceWrite("DELETE","/v1/island/v2/simulations/$id","{}") { it }
 
     override suspend fun listAnimals(): ServiceResult<List<AnimalOption>> =
         serviceGet("/v1/animals") { json ->

@@ -12,8 +12,8 @@ android {
         applicationId = "com.mori.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.3.2-welcome"
+        versionCode = 14
+        versionName = "0.3.3-r12-final-test"
         val trial = providers.gradleProperty("welcomeTrial").orNull == "true"
         if (trial) applicationIdSuffix = ".welcome"
         manifestPlaceholders["moriLabel"] = if (trial) "MORI · 初见" else "MORI"

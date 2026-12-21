@@ -261,10 +261,13 @@ def _project(plan, pair, day, until, summaries):
                     {"actor": actors[1], "text": "咱们给岛主留一张小卡片，写上「按自己的节奏来」。"},
                 ]}
         events.append(action)
+        action["entries"] = {}
         for actor in actors:
             other = actors[1] if actor == actors[0] else actors[0]
             friend = plan.get("names", {}).get(other) or (animals.animal_by_id(other) or {}).get("name_cn", "新朋友")
             notes[actor].append(f"{when}，在{PLACES[region]}遇见了{friend}。{action['lines'][-1]['text']}")
+            if action.get("category") != "关于我":
+                action["entries"][actor] = notes[actor][-1]
     diaries = {actor: "\n".join(entries) for actor, entries in notes.items() if entries}
     return events, locations, diaries
 

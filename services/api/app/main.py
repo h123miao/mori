@@ -51,6 +51,7 @@ from . import (
     lifebook,
     personality,
     island_life,
+    island_world,
 )
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
@@ -85,10 +86,12 @@ async def lifespan(_: FastAPI):
     personality.initialize()
     island_life.initialize()
     scheduler = await island.start()
+    world_scheduler = await island_world.start()   # 第三组：幂等迁移 + 在线巡检
     try:
         async with rss.scheduler(), hotspots.scheduler():
             yield
     finally:
+        await island_world.stop(world_scheduler)
         await island.stop(scheduler)
 
 
@@ -100,6 +103,7 @@ app.include_router(meals.router, prefix="/v1")
 app.include_router(lifebook.router, prefix="/v1")
 app.include_router(personality.router, prefix="/v1")
 app.include_router(island_life.router, prefix="/v1")
+app.include_router(island_world.router, prefix="/v1/island/v2")
 
 
 @app.exception_handler(HTTPException)
